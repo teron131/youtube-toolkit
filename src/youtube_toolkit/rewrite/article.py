@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-from bisect import bisect_right
 from itertools import pairwise
 import re
 
@@ -14,7 +13,7 @@ from ..prompts import (
     TRANSLATE_TITLES,
     TURNING_POINTS,
 )
-from ..schemas import TranscriptDocument, TranscriptSegment, VideoChapter
+from ..schemas import TranscriptDocument, TranscriptSegment
 from ..sentences import split_sentences
 from .requests import (
     ATTEMPTS,
@@ -46,9 +45,7 @@ def rewrite_article(
 ) -> TranscriptSegment:
     sentences = split_sentences(document.segments)
     texts = [sentence.text for sentence in sentences]
-    chapters = _chapter_starts(
-        sentences, document.metadata.chapters if document.timed else []
-    )
+    chapters = document.chapter_starts(sentences)
     turning_points, openings = _find_turning_points(llm, header, texts, chapters)
     titles = _placed_chapters(chapters, openings, len(texts))
     starts = sorted({0, *titles, *turning_points})
@@ -63,22 +60,6 @@ def rewrite_article(
     return TranscriptSegment(
         sentences[0].start_seconds, sentences[-1].end_seconds, "\n\n".join(blocks)
     )
-
-
-def _chapter_starts(
-    sentences: list[TranscriptSegment], chapters: list[VideoChapter]
-) -> dict[int, str | None]:
-    """The first sentence of each chapter's run, by the chapter the sentence starts in, with that chapter's title; sentences before the first chapter start an untitled run."""
-    ordered = sorted(chapters, key=lambda chapter: chapter.start_seconds)
-    starts = [chapter.start_seconds for chapter in ordered]
-    runs: dict[int, str | None] = {}
-    current: int | None = None
-    for index, sentence in enumerate(sentences):
-        chapter = bisect_right(starts, sentence.start_seconds) - 1
-        if chapter != current:
-            runs[index] = ordered[chapter].title if chapter >= 0 else None
-            current = chapter
-    return runs
 
 
 def _find_turning_points(

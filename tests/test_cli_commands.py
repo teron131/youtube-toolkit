@@ -22,6 +22,7 @@ from youtube_toolkit.schemas import (
     TranscriptDocument,
     TranscriptRewrite,
     TranscriptSegment,
+    VideoChapter,
     VideoMetadata,
 )
 from youtube_toolkit.search.request import ChannelTarget, SearchRequest
@@ -350,6 +351,10 @@ def test_video_transcript_saves_a_reading_copy_and_reuses_the_fetch(
             duration_seconds=5025,
             view_count=120_000,
             like_count=4_500,
+            chapters=[
+                VideoChapter("Intro", 0, 60),
+                VideoChapter("Dark matter", 60, None),
+            ],
         ),
         language="en",
         source="subtitles",
@@ -385,7 +390,9 @@ def test_video_transcript_saves_a_reading_copy_and_reuses_the_fetch(
 
     result = json.loads(capsys.readouterr().out)["transcript"]
     path = Path(result.pop("path"))
-    text = header + "\nFirst sentence.\nSecond sentence.\n"
+    text = (
+        header + "\n## Intro\n\nFirst sentence.\n\n## Dark matter\n\nSecond sentence.\n"
+    )
     assert result == {
         "characters": len(text),
         "language": "en",
@@ -404,7 +411,8 @@ def test_video_transcript_saves_a_reading_copy_and_reuses_the_fetch(
     assert timed["reused"] is True
     assert len(caption_fetches) == 1
     assert Path(timed["path"]).read_text(encoding="utf-8") == (
-        header + "\n[00:00:00] First sentence.\n\n[00:01:02] Second sentence.\n"
+        header
+        + "\n## Intro\n\n[00:00:00] First sentence.\n\n## Dark matter\n\n[00:01:02] Second sentence.\n"
     )
 
     assert main(["video", "JpSHyEIZ_bo", "--transcript", "--fresh"]) == 0

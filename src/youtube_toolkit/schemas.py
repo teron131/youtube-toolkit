@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from bisect import bisect_right
 from dataclasses import dataclass, field
 from datetime import date
 from typing import Any, Literal
@@ -140,6 +141,25 @@ class TranscriptDocument:
         return any(
             segment.end_seconds > segment.start_seconds for segment in self.segments
         )
+
+    def chapter_starts(
+        self, segments: list[TranscriptSegment]
+    ) -> dict[int, str | None]:
+        """The first of `segments` in each chapter's run, by the chapter the segment starts in, with that chapter's title; segments before the first chapter start an untitled run.
+
+        `segments` are this document's lines or sentences cut from them. An untimed document gets one untitled run rather than all its text under the first chapter.
+        """
+        chapters = self.metadata.chapters if self.timed else []
+        ordered = sorted(chapters, key=lambda chapter: chapter.start_seconds)
+        starts = [chapter.start_seconds for chapter in ordered]
+        runs: dict[int, str | None] = {}
+        current: int | None = None
+        for index, segment in enumerate(segments):
+            chapter = bisect_right(starts, segment.start_seconds) - 1
+            if chapter != current:
+                runs[index] = ordered[chapter].title if chapter >= 0 else None
+                current = chapter
+        return runs
 
 
 def parse_upload_date(value: Any) -> date | None:

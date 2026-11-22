@@ -55,7 +55,7 @@ youtube video URL_OR_ID --transcript --timestamps
 
 | Option | Required | Default | What it does |
 | --- | --- | --- | --- |
-| `--transcript` | Optional | Off | Saves the transcript as Markdown, the video's facts over one sentence per line, and gives its `path`, `characters`, `language`, and `source`. It prefers manual subtitles, then automatic captions, never machine translations, and falls back to speech-to-text, when configured, if there are none. |
+| `--transcript` | Optional | Off | Saves the transcript as Markdown, the video's facts over one sentence per line under `##` chapter titles when the video has them, and gives its `path`, `characters`, `language`, and `source`. It prefers manual subtitles, then automatic captions, never machine translations, and falls back to speech-to-text, when configured, if there are none. |
 | `--timestamps` | Optional | Off: one sentence per line | Starts each caption line with its time, such as `[00:01:15]`. |
 | `--stt` | Optional | Off: captions first | Transcribes the audio even when captions exist, for when the captions are poor; it takes longer and fails if speech-to-text is not set up. |
 | `--refine` | Optional | Off | Cleans up recognition errors and filler words. |

@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
+from itertools import pairwise
 from typing import Literal
 
 from .schemas import (
@@ -18,7 +20,7 @@ TRANSCRIPT_SOURCE_LABELS: dict[TranscriptSource, str] = {
     "speech-to-text": "speech-to-text",
 }
 
-# "timed" gives each caption line its start time, "sentences" gives each sentence its own line, and "article" keeps a rewrite's paragraphs and chapter headings.
+# "timed" gives each caption line its start time, "sentences" gives each sentence its own line, and "article" keeps a rewrite's paragraphs; each puts the chapter titles over the text as headings.
 type TranscriptLayout = Literal["timed", "sentences", "article"]
 
 
@@ -38,10 +40,13 @@ def transcript_markdown(document: TranscriptDocument, layout: TranscriptLayout) 
     match layout:
         case "timed":
             # Timed lines are separate paragraphs, since Markdown joins adjacent lines into one.
-            body = "\n\n".join(_timed_line(segment) for segment in document.segments)
+            body = _under_chapters(document, document.segments, _timed_line, "\n\n")
         case "sentences":
-            body = "\n".join(
-                sentence.text for sentence in split_sentences(document.segments)
+            body = _under_chapters(
+                document,
+                split_sentences(document.segments),
+                lambda sentence: sentence.text,
+                "\n",
             )
         case "article":
             body = document.text
@@ -72,6 +77,21 @@ def _video_fields(metadata: VideoMetadata) -> list[tuple[str, str]]:
         fields.append(("Duration", _format_timestamp(metadata.duration_seconds)))
     fields.append(("URL", metadata.url))
     return fields
+
+
+def _under_chapters(
+    document: TranscriptDocument,
+    segments: list[TranscriptSegment],
+    line: Callable[[TranscriptSegment], str],
+    separator: str,
+) -> str:
+    starts = document.chapter_starts(segments)
+    blocks: list[str] = []
+    for start, end in pairwise([*starts, len(segments)]):
+        if title := starts[start]:
+            blocks.append(f"## {title}")
+        blocks.append(separator.join(line(segment) for segment in segments[start:end]))
+    return "\n\n".join(blocks)
 
 
 def _timed_line(segment: TranscriptSegment) -> str:
