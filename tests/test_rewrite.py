@@ -19,7 +19,7 @@ from youtube_toolkit.schemas import (
     VideoChapter,
     VideoMetadata,
 )
-from youtube_toolkit.sentences import MAX_LINES_PER_SENTENCE, split_sentences
+from youtube_toolkit.transcript.sentences import MAX_LINES_PER_SENTENCE, split_sentences
 
 CONFIG = LLMConfig(
     base_url="https://gateway.example/v1", api_key="key", model="example/model"

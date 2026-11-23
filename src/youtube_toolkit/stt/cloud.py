@@ -27,7 +27,7 @@ from ..config import (
     config_value,
     stt_provider_name,
 )
-from ..execution import retry_transient
+from ..execution import retry_transient, step
 from ..schemas import SpeechTranscription, normalize_text
 from .responses import parse_transcription
 from .synthetic_audio import tone_recording
@@ -164,6 +164,7 @@ def transcribe_in_cloud(audio_path: Path, vocabulary: list[str]) -> SpeechTransc
     if not audio_path.is_file():
         raise ValueError(f"audio file does not exist: {audio_path}")
     provider = cloud_provider()
+    step("transcribing the sound with %s", provider.label)
     transcription = _send(audio_path, provider, _usable_terms(vocabulary))
     if transcription is None:
         raise ValueError(

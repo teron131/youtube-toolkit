@@ -13,10 +13,8 @@ from youtube_toolkit.schemas import (
     TranscriptSegment,
     VideoMetadata,
 )
-from youtube_toolkit.transcript import (
-    SUBTITLE_LANGUAGES,
-    fetch_transcript,
-)
+from youtube_toolkit.transcript import fetch_transcript
+from youtube_toolkit.transcript.fetch import SUBTITLE_LANGUAGES
 from youtube_toolkit.youtube.captions import (
     CaptionTranscriptUnavailable,
     fetch_caption_payload,
@@ -45,7 +43,7 @@ def test_fetch_transcript_falls_back_to_stt_when_captions_are_missing(
     downloads: list[Path] = []
 
     class FakeClient:
-        def metadata(self, video_ref: str) -> dict:
+        def metadata(self, video_ref: str, *, streams: bool) -> dict:
             assert video_ref == "JpSHyEIZ_bo"
             return {
                 "id": "JpSHyEIZ_bo",
@@ -71,7 +69,7 @@ def test_fetch_transcript_falls_back_to_stt_when_captions_are_missing(
     monkeypatch.chdir(tmp_path)
     monkeypatch.setenv("XAI_API_KEY", "test-key")
     monkeypatch.setattr(
-        "youtube_toolkit.transcript.transcribe_in_cloud",
+        "youtube_toolkit.transcript.fetch.transcribe_in_cloud",
         fake_transcribe_in_cloud,
     )
 
@@ -95,7 +93,7 @@ def test_timed_speech_to_text_segments_become_document_segments(
     ]
 
     class FakeClient:
-        def metadata(self, video_ref: str) -> dict:
+        def metadata(self, video_ref: str, *, streams: bool) -> dict:
             return {"id": video_ref, "automatic_captions": {}, "subtitles": {}}
 
         def download_transcription_audio(self, _metadata, directory: Path) -> Path:
@@ -104,7 +102,7 @@ def test_timed_speech_to_text_segments_become_document_segments(
     monkeypatch.chdir(tmp_path)
     monkeypatch.setenv("XAI_API_KEY", "test-key")
     monkeypatch.setattr(
-        "youtube_toolkit.transcript.transcribe_in_cloud",
+        "youtube_toolkit.transcript.fetch.transcribe_in_cloud",
         lambda _path, _vocabulary: SpeechTranscription(
             text="Hello world. Next line",
             segments=segments,
@@ -124,7 +122,7 @@ def test_fetch_transcript_saves_captions_in_the_video_folder(
     monkeypatch, tmp_path
 ) -> None:
     class FakeClient:
-        def metadata(self, video_ref: str) -> dict:
+        def metadata(self, video_ref: str, *, streams: bool) -> dict:
             return {
                 "id": video_ref,
                 "title": "Frontier model [4K] discussion (Q&A)?",
@@ -181,7 +179,7 @@ def test_chinese_caption_text_is_converted_to_taiwan_traditional(
     monkeypatch, tmp_path, language, captions, expected
 ) -> None:
     class FakeClient:
-        def metadata(self, video_ref: str) -> dict:
+        def metadata(self, video_ref: str, *, streams: bool) -> dict:
             # Japanese is taken from automatic captions, as only English and Chinese subtitles are preferred.
             tracks = {language: [caption_track(language)]}
             if language == "ja":
@@ -219,7 +217,7 @@ def test_stt_fallback_removes_downloaded_audio_after_failure(
     downloads: list[Path] = []
 
     class FakeClient:
-        def metadata(self, video_ref: str) -> dict:
+        def metadata(self, video_ref: str, *, streams: bool) -> dict:
             return {
                 "id": video_ref,
                 "automatic_captions": {},
@@ -235,7 +233,7 @@ def test_stt_fallback_removes_downloaded_audio_after_failure(
     monkeypatch.chdir(tmp_path)
     monkeypatch.setenv("XAI_API_KEY", "test-key")
     monkeypatch.setattr(
-        "youtube_toolkit.transcript.transcribe_in_cloud",
+        "youtube_toolkit.transcript.fetch.transcribe_in_cloud",
         fail_transcription,
     )
 
@@ -513,7 +511,7 @@ def test_saved_transcripts_are_reused_per_policy_until_fresh(
     )
 
     class FakeClient:
-        def metadata(self, video_ref):
+        def metadata(self, video_ref, *, streams: bool):
             metadata_calls.append(video_ref)
             return {"id": "JpSHyEIZ_bo", "title": "Example"}
 
@@ -521,9 +519,9 @@ def test_saved_transcripts_are_reused_per_policy_until_fresh(
         caption_calls.append(metadata["id"])
         return expected
 
-    monkeypatch.setattr("youtube_toolkit.transcript.YtDlpClient", FakeClient)
+    monkeypatch.setattr("youtube_toolkit.transcript.fetch.YtDlpClient", FakeClient)
     monkeypatch.setattr(
-        "youtube_toolkit.transcript.fetch_caption_transcript", fetch_captions
+        "youtube_toolkit.transcript.fetch.fetch_caption_transcript", fetch_captions
     )
 
     first = fetch_transcript("JpSHyEIZ_bo", fresh=False)
@@ -564,14 +562,14 @@ def test_a_renamed_video_keeps_its_folder(monkeypatch, tmp_path) -> None:
     titles = iter(["First title", "Second title"])
 
     class FakeClient:
-        def metadata(self, _ref):
+        def metadata(self, _ref, *, streams: bool):
             return {"id": "JpSHyEIZ_bo", "title": next(titles)}
 
         def download_transcription_audio(self, _metadata, _directory):
             raise AssertionError("captions exist, so no audio is downloaded")
 
     monkeypatch.setattr(
-        "youtube_toolkit.transcript.fetch_caption_transcript",
+        "youtube_toolkit.transcript.fetch.fetch_caption_transcript",
         lambda metadata, **_policy: TranscriptDocument(
             VideoMetadata.from_yt_dlp(metadata), "en", "subtitles", []
         ),
@@ -588,9 +586,11 @@ def test_a_renamed_video_keeps_its_folder(monkeypatch, tmp_path) -> None:
 def test_caption_only_policy_never_uses_stt(monkeypatch, tmp_path, saved_stt) -> None:
     video_id = "JpSHyEIZ_bo"
     monkeypatch.chdir(tmp_path)
+    lookups_with_streams: list[bool] = []
 
     class FakeClient:
-        def metadata(self, _ref):
+        def metadata(self, _ref, *, streams: bool):
+            lookups_with_streams.append(streams)
             return {"id": video_id, "automatic_captions": {}, "subtitles": {}}
 
         def download_transcription_audio(self, _metadata, directory):
@@ -601,7 +601,7 @@ def test_caption_only_policy_never_uses_stt(monkeypatch, tmp_path, saved_stt) ->
     if saved_stt:
         monkeypatch.setenv("XAI_API_KEY", "test-key")
         monkeypatch.setattr(
-            "youtube_toolkit.transcript.transcribe_in_cloud",
+            "youtube_toolkit.transcript.fetch.transcribe_in_cloud",
             lambda _path, _vocabulary: SpeechTranscription(
                 text="Untimed speech", segments=[], model="cloud-model"
             ),
@@ -610,6 +610,7 @@ def test_caption_only_policy_never_uses_stt(monkeypatch, tmp_path, saved_stt) ->
 
     with pytest.raises(CaptionTranscriptUnavailable):
         fetch_transcript(video_id, stt="never", client=FakeClient(), fresh=False)
+    assert lookups_with_streams == ([False, True, False] if saved_stt else [False])
 
 
 def test_stt_without_any_route_keeps_caption_failure_without_audio_work(
@@ -617,10 +618,12 @@ def test_stt_without_any_route_keeps_caption_failure_without_audio_work(
 ) -> None:
     monkeypatch.chdir(tmp_path)
     monkeypatch.delenv("XAI_API_KEY", raising=False)
-    monkeypatch.setattr("youtube_toolkit.transcript.local_stt_installed", lambda: False)
+    monkeypatch.setattr(
+        "youtube_toolkit.transcript.fetch.local_stt_installed", lambda: False
+    )
 
     class FakeClient:
-        def metadata(self, _ref):
+        def metadata(self, _ref, *, streams: bool):
             return {"id": "JpSHyEIZ_bo", "automatic_captions": {}, "subtitles": {}}
 
         def download_transcription_audio(self, _metadata, _directory):
@@ -638,7 +641,7 @@ def test_always_policy_transcribes_even_when_captions_exist(
     downloads: list[Path] = []
 
     class FakeClient:
-        def metadata(self, _ref):
+        def metadata(self, _ref, *, streams: bool):
             return {"id": "JpSHyEIZ_bo", "subtitles": {"en": [{"ext": "json3"}]}}
 
         def download_transcription_audio(self, _metadata, directory):
@@ -647,11 +650,11 @@ def test_always_policy_transcribes_even_when_captions_exist(
     monkeypatch.chdir(tmp_path)
     monkeypatch.setenv("XAI_API_KEY", "test-key")
     monkeypatch.setattr(
-        "youtube_toolkit.transcript.fetch_caption_transcript",
+        "youtube_toolkit.transcript.fetch.fetch_caption_transcript",
         lambda *_args, **_kwargs: pytest.fail("always must skip captions"),
     )
     monkeypatch.setattr(
-        "youtube_toolkit.transcript.transcribe_in_cloud",
+        "youtube_toolkit.transcript.fetch.transcribe_in_cloud",
         lambda _path, _vocabulary: SpeechTranscription(
             text="spoken", segments=[], model="cloud-model", language="en"
         ),
@@ -682,22 +685,24 @@ def test_stt_prefers_cloud_and_falls_back_to_the_local_model(
         monkeypatch.delenv("XAI_API_KEY", raising=False)
     else:
         monkeypatch.setenv("XAI_API_KEY", cloud_key)
-    monkeypatch.setattr("youtube_toolkit.transcript.local_stt_installed", lambda: True)
     monkeypatch.setattr(
-        "youtube_toolkit.transcript.transcribe_locally",
+        "youtube_toolkit.transcript.fetch.local_stt_installed", lambda: True
+    )
+    monkeypatch.setattr(
+        "youtube_toolkit.transcript.fetch.transcribe_locally",
         lambda _path: SpeechTranscription(
             text="local text", segments=[], model="local-model"
         ),
     )
     monkeypatch.setattr(
-        "youtube_toolkit.transcript.transcribe_in_cloud",
+        "youtube_toolkit.transcript.fetch.transcribe_in_cloud",
         lambda _path, _vocabulary: SpeechTranscription(
             text="cloud text", segments=[], model="cloud-model", language="en"
         ),
     )
 
     class FakeClient:
-        def metadata(self, _ref):
+        def metadata(self, _ref, *, streams: bool):
             return {
                 "id": "JpSHyEIZ_bo",
                 "language": "de",

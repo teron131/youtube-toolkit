@@ -14,6 +14,7 @@ import cv2
 import numpy as np
 from PIL import Image
 
+from ..execution import step
 from ..ffmpeg_utils import decode_keyframes
 
 # Picking was tuned on candidates of this size.
@@ -88,6 +89,7 @@ def collect_candidates(
     distinct also skips near-blank frames, near-duplicates of recent candidates, and cross-fades; otherwise every keyframe is kept.
     YouTube encodes place a keyframe every few seconds, so keyframes alone give an even grid without decoding the frames between them.
     """
+    step("reading the video's keyframes")
     directory.mkdir(parents=True, exist_ok=True)
     candidates: list[tuple[StoredFrame, np.ndarray]] = []
     recent: list[tuple[float, _PixelStats]] = []

@@ -5,7 +5,7 @@ description: Use the YouTube toolkit to search videos, list channel uploads, sea
 
 # YouTube
 
-Run the installed `youtube` CLI from the task's directory; it saves what it fetches under `.youtube-toolkit/` there, which Git ignores. To test changes to the toolkit itself, run `uv run youtube` in its checkout. Commands print JSON to stdout, except `doctor`, and errors to stderr.
+Run the installed `youtube` CLI from the task's directory; it saves what it fetches under `.youtube-toolkit/` there, which Git ignores. To test changes to the toolkit itself, run `uv run youtube` in its checkout. Commands print JSON to stdout, except `doctor`; stderr gets errors and `youtube:` lines naming each step as it starts. `youtube` commands share one limit on how many YouTube lookups run at once, so starting many together makes them wait for their turn, saying so on stderr, rather than finish sooner; give one `search` several queries instead of running a search per query.
 
 Pass a video as its 11-character ID or any YouTube URL, and always quote URLs: zsh rejects an unquoted `?`, and any shell cuts the command at `&`. An ID starting with `-` reads as an option, so pass it as a URL.
 

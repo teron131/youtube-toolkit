@@ -11,9 +11,10 @@ from dataclasses import asdict, replace
 
 from ..artifacts import Cached, reuse
 from ..config import LLMConfig
+from ..execution import step
 from ..llm import ChatModel
 from ..schemas import TranscriptDocument, TranscriptRewrite, TranscriptSegment
-from ..sentences import split_sentences
+from ..transcript import split_sentences
 from .article import rewrite_article
 from .requests import request_header
 from .timestamped import rewrite_lines
@@ -75,6 +76,14 @@ def _rewrite(
     translated: bool,
     article: bool,
 ) -> TranscriptDocument:
+    step(
+        "%s %s with %s",
+        f"translating the transcript into {target}"
+        if translated
+        else "cleaning up the transcript",
+        "as an article" if article else "line by line",
+        config.model,
+    )
     header = request_header(document)
     llm = ChatModel(config, reasoning_effort="low")
     if article:

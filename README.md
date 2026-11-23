@@ -93,7 +93,7 @@ youtube stt-check [--cloud-test]
 youtube doctor
 ```
 
-Commands print JSON, and `--help` lists each command's options.
+Commands print JSON to stdout and each step as it starts to stderr, and `--help` lists each command's options.
 
 `video` is modular: each part flag saves its part as a file and adds the file's path to the output, keyed by part, with a few facts such as its length in characters, so the output stays short however long the content; any mix of parts shares one metadata fetch, and without flags it returns the metadata alone. The files live under `.youtube-toolkit/` in the working directory, which Git ignores: each video's parts in `videos/TITLE_ID/`, and every raw response from YouTube in `records/`. Transcripts, rewrites, summaries, and screenshot picks made earlier with the same options come back without fetching or paying again, marked `reused`, and `--fresh` makes every part of the call afresh.
 

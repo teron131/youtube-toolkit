@@ -12,7 +12,7 @@ from .schemas import (
     TranscriptSource,
     VideoMetadata,
 )
-from .sentences import split_sentences
+from .transcript import split_sentences
 
 TRANSCRIPT_SOURCE_LABELS: dict[TranscriptSource, str] = {
     "subtitles": "manual captions",

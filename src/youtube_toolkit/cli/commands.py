@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import argparse
 from dataclasses import asdict
-from functools import cache, partial
+from functools import cache
 from pathlib import Path
 from typing import Any
 
@@ -20,6 +20,7 @@ from ..download import (
     download_frames_at,
     download_media,
 )
+from ..execution import step
 from ..identity import VideoRef, require_video_id
 from ..markdown import TranscriptLayout, summary_markdown, transcript_markdown
 from ..rewrite import rewrite_transcript
@@ -107,7 +108,15 @@ def video(args: argparse.Namespace) -> dict[str, Any]:
                 "--refine, --translate, and --summary need LLM_API_KEY; save one with `youtube setup --llm`"
             )
     client = YtDlpClient()
-    payload = cache(partial(client.metadata, args.video_ref))
+
+    @cache
+    def payload() -> dict[str, Any]:
+        step("looking up %s", args.video_ref)
+        # Only downloads and vision start from this lookup's stream addresses; speech-to-text looks the video up again for its own.
+        return client.metadata(
+            args.video_ref, streams=bool(args.vision or args.download)
+        )
+
     shown_alone = not (
         args.transcript
         or args.summary is not None
@@ -116,17 +125,18 @@ def video(args: argparse.Namespace) -> dict[str, Any]:
         or args.download
     )
     metadata = _metadata(payload()) if args.metadata or shown_alone else None
-    transcript = (
-        fetch_transcript(
+    transcript = None
+    if args.transcript or args.summary is not None:
+        # Looked up first, so the lookup's step line comes before the transcript's.
+        video_payload = payload()
+        step("getting the transcript")
+        transcript = fetch_transcript(
             args.video_ref,
             stt="always" if args.stt else "fallback",
             client=client,
-            metadata=payload(),
+            metadata=video_payload,
             fresh=args.fresh,
         )
-        if args.transcript or args.summary is not None
-        else None
-    )
     comments = (
         _comments(
             args.video_ref,

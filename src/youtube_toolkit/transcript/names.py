@@ -7,7 +7,7 @@ import re
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
-    from .schemas import VideoMetadata
+    from ..schemas import VideoMetadata
 
 # NAME judges only a word's shape, so it also takes ordinary capitalized words and Japanese loanwords.
 # It matches katakana runs of three or more, capitalized words with another capital or a digit after their first letter, capitalized words in mid-sentence, and capitalized words right after Chinese or Japanese text, which capitalizes nothing but names.

@@ -44,6 +44,7 @@ from ..embeddings import (
     LocalImageEmbeddingClient,
     local_embedding_installed,
 )
+from ..execution import step
 from ..ffmpeg_utils import decode_frame
 from ..identity import VideoRef, require_video_id
 from ..schemas import TranscriptDocument, VideoMetadata
@@ -303,6 +304,7 @@ def sample_vision(
                 excluded_intervals=excluded_intervals,
                 distinct=True,
             )
+            step("picking from %d candidate frames", len(candidates))
             if decision:
                 picks, decision_requests = _rank_by_decisions(
                     candidates,
@@ -469,6 +471,7 @@ def _embed_targets(gemini_key: str | None, targets: list[TextTarget]) -> _Embedd
     else:
         embedder = LocalImageEmbeddingClient()
         cutoffs, warning = local_embedding_cutoffs(embedder.model)
+    step("embedding %d passages of speech", len(targets))
     texts = embedder.embed([], [target.text for target in targets])
     return _Embedding(embedder, cutoffs, warning, targets, texts)
 
@@ -516,6 +519,7 @@ def _rank_by_embeddings(
 ) -> tuple[list[_Pick], EmbeddingUsage]:
     if not candidates:
         return [], embedding.texts.usage
+    step("embedding %d frames", len(candidates))
     images = embedding.embedder.embed([frame.image_path for frame in candidates], [])
     rankings = rerank_frames(
         images.images,

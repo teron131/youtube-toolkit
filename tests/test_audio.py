@@ -22,14 +22,7 @@ def test_download_transcription_audio_saves_into_the_given_directory(
 ) -> None:
     commands = []
 
-    def fake_run(
-        command,
-        input,
-        capture_output,
-        text,
-        check,
-        timeout,
-    ):
+    def fake_run(command, input, stdout, stderr, text, check, timeout):
         assert timeout == 600
         commands.append(command)
         output_pattern = Path(command[command.index("--output") + 1])
@@ -37,7 +30,10 @@ def test_download_transcription_audio_saves_into_the_given_directory(
             output_pattern.name.replace("%(ext)s", "m4a")
         )
         audio_path.write_bytes(b"audio")
-        return SimpleNamespace(returncode=0, stdout=f"{audio_path}\n", stderr="")
+        Path(command[command.index("--print-to-file") + 2]).write_text(
+            f"{audio_path}\n"
+        )
+        return SimpleNamespace(returncode=0, stderr="")
 
     monkeypatch.setattr("youtube_toolkit.youtube.client.subprocess.run", fake_run)
 
@@ -84,6 +80,42 @@ def test_channel_videos_requests_a_flat_listing_capped_at_last(monkeypatch) -> N
     assert "--flat-playlist" in calls["command"]
     assert calls["command"][calls["command"].index("--playlist-end") + 1] == "5"
     assert calls["command"][-1] == "https://www.youtube.com/@OpenAI/videos"
+
+
+def test_metadata_without_streams_skips_the_player_challenge(monkeypatch) -> None:
+    commands = []
+
+    def fake_json(self, command, **_kwargs):
+        commands.append(command)
+        return {}
+
+    monkeypatch.setattr(YtDlpClient, "_json", fake_json)
+
+    YtDlpClient().metadata("JpSHyEIZ_bo")
+    YtDlpClient().metadata("JpSHyEIZ_bo", streams=False)
+
+    with_streams, without_streams = commands
+    assert "youtube:player_skip=js" not in with_streams
+    assert "--ignore-no-formats-error" not in with_streams
+    assert "youtube:player_skip=js" in without_streams
+    assert "--ignore-no-formats-error" in without_streams
+
+
+def test_search_listing_asks_for_approximate_upload_dates(monkeypatch) -> None:
+    commands = []
+
+    def fake_json(self, command, **_kwargs):
+        commands.append(command)
+        return {"entries": []}
+
+    monkeypatch.setattr(YtDlpClient, "_json", fake_json)
+
+    YtDlpClient().search("Claude Fable 5", fetch=10, sort="relevance")
+
+    [command] = commands
+    assert (
+        command[command.index("--extractor-args") + 1] == "youtubetab:approximate_date"
+    )
 
 
 @pytest.mark.parametrize(
@@ -215,7 +247,10 @@ def test_refused_downloads_are_rerun_after_a_pause(
             )
         audio_path = tmp_path / "audio.m4a"
         audio_path.write_bytes(b"audio")
-        return SimpleNamespace(returncode=0, stdout=f"{audio_path}\n", stderr="")
+        Path(command[command.index("--print-to-file") + 2]).write_text(
+            f"{audio_path}\n"
+        )
+        return SimpleNamespace(returncode=0, stderr="")
 
     monkeypatch.setattr("youtube_toolkit.youtube.client.subprocess.run", run)
     monkeypatch.setattr("youtube_toolkit.execution.time.sleep", delays.append)

@@ -14,7 +14,7 @@ from ..prompts import (
     TURNING_POINTS,
 )
 from ..schemas import TranscriptDocument, TranscriptSegment
-from ..sentences import split_sentences
+from ..transcript import split_sentences
 from .requests import (
     ATTEMPTS,
     RewriteError,

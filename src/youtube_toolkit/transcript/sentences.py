@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections.abc import Sequence
 import re
 
-from .schemas import TranscriptSegment
+from ..schemas import TranscriptSegment
 
 # Captions without punctuation never end a sentence, so this caps how many lines one sentence gathers.
 MAX_LINES_PER_SENTENCE = 16

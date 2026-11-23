@@ -133,10 +133,12 @@ def test_local_selection_reports_its_reason_and_lays_saved_picks_out_again(
     monkeypatch.setattr(workflow, "YtDlpClient", FakeClient)
     monkeypatch.setattr(workflow.shutil, "which", lambda _: "ffmpeg")
     monkeypatch.setattr(
-        "youtube_toolkit.transcript.fetch_caption_transcript", transcript
+        "youtube_toolkit.transcript.fetch.fetch_caption_transcript", transcript
     )
     monkeypatch.setattr(workflow, "collect_candidates", candidates)
-    monkeypatch.setattr("youtube_toolkit.transcript._stt_transcriber", lambda: None)
+    monkeypatch.setattr(
+        "youtube_toolkit.transcript.fetch._stt_transcriber", lambda: None
+    )
     monkeypatch.setattr(
         workflow,
         "gemini_embedding_key",
@@ -399,7 +401,7 @@ def test_silent_video_download_takes_the_picture_alone_within_a_size_cap(
     """yt-dlp would refuse a short section of a long video by the whole stream's size, so a section's cap applies only once saved."""
     calls: list[list[str]] = []
 
-    def fake_run(command, input, capture_output, text, check, timeout):
+    def fake_run(command, input, stdout, stderr, text, check, timeout):
         calls.append(command)
         output_path = Path(command[command.index("--output") + 1])
         output_path.write_bytes(b"video")
@@ -513,7 +515,8 @@ def test_video_vision_passes_only_given_options_to_extraction(
     received = []
 
     class Client:
-        def metadata(self, _ref):
+        def metadata(self, _ref, *, streams):
+            assert streams
             return payload
 
     def sample_vision(video_ref, **kwargs):
@@ -597,7 +600,7 @@ def test_candidate_grid_reaches_video_end_and_respects_exclusions(
 @pytest.fixture
 def semantic_video(monkeypatch, tmp_path):
     class Client:
-        def metadata(self, _ref):
+        def metadata(self, _ref, *, streams=True):
             return {"id": VIDEO_ID, "duration": 120}
 
         def download_silent_video(self, _metadata, path, **_options):
@@ -922,10 +925,10 @@ def test_missing_captions_fall_back_to_speech_to_text_for_ranking(
         raising=False,
     )
     monkeypatch.setattr(
-        "youtube_toolkit.transcript.fetch_caption_transcript", no_captions
+        "youtube_toolkit.transcript.fetch.fetch_caption_transcript", no_captions
     )
     monkeypatch.setattr(
-        "youtube_toolkit.transcript._stt_transcriber",
+        "youtube_toolkit.transcript.fetch._stt_transcriber",
         lambda: (
             lambda _path, _vocabulary: SpeechTranscription(
                 text=text,

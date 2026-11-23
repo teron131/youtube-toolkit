@@ -4,7 +4,7 @@ Evidence (re-verify on update):
   One fetch shared by the parts: cli/commands.py video caches client.metadata, and downloads start from it (youtube/client.py _download); each part saved under .youtube-toolkit/videos/TITLE_ID (artifacts.py) and keyed in its result by path and facts
   Chapters and sponsor span: schemas.py VideoMetadata.chapters; youtube/captions.py extract_sponsorblock_intervals, removed from caption transcripts and excluded from vision frames (vision/workflow.py _excluded_intervals)
   Comments untimed, no key: youtube/comments.py search_comments
-  Transcript: transcript.py fetch_transcript, captions first, speech-to-text when there are none or when asked (stt/)
+  Transcript: transcript/fetch.py fetch_transcript, captions first, speech-to-text when there are none or when asked (stt/)
   Refine and translate keep each line's timing with timestamps: rewrite/timestamped.py; LLM: llm.py, config.py llm_config
   Summary from sound bites picked out of the transcript: summary.py
   Download: download.py download_media, download_frames, download_frames_at; youtube/client.py download_media, download_silent_video, download_silent_clips (yt-dlp with ffmpeg, a whole video or a start-to-end range); frames are its distinct frames or keyframes (vision/candidates.py collect_candidates) or single frames at given times, and need the vision install (cli/commands.py require_vision); a download at 720p or more feeds vision over the same range (cli/commands.py)

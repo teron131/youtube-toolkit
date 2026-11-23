@@ -2682,9 +2682,10 @@ wheels = [
 
 [[package]]
 name = "youtube-toolkit"
-version = "0.36.3"
+version = "0.37.0"
 source = { editable = "." }
 dependencies = [
+    { name = "filelock" },
     { name = "google-genai" },
     { name = "langgraph" },
     { name = "openai" },
@@ -2722,6 +2723,7 @@ dev = [
 
 [package.metadata]
 requires-dist = [
+    { name = "filelock", specifier = ">=4.1.0" },
     { name = "google-genai", specifier = ">=3.0.0" },
     { name = "langgraph", specifier = ">=1.2.20" },
     { name = "librosa", marker = "extra == 'stt'", specifier = ">=1.0.0" },

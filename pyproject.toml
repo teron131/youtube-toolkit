@@ -1,10 +1,11 @@
 [project]
 name = "youtube-toolkit"
-version = "0.36.3"
+version = "0.37.0"
 description = "Transcript-first YouTube research toolkit for agents and local workflows"
 readme = "README.md"
 requires-python = ">=3.13"
 dependencies = [
+  "filelock>=4.1.0",
   "google-genai>=3.0.0",
   "langgraph>=1.2.20",
   "openai>=3.26.1",

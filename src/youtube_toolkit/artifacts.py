@@ -3,6 +3,8 @@
 - `records/NAMESPACE/` holds each raw fetch as timestamped JSON, kept as history and never read back.
 - `videos/TITLE_ID/` holds a video's part files and the results later runs reuse; the title comes first so folders sort by it, and the folder is found by the video ID at its end, so it outlives a change of title.
 - `tmp/` holds media needed only while a command runs.
+
+Folder and entry names share one cleanup rule with the downloads saved straight into the working directory, whose names are built here too.
 """
 
 from __future__ import annotations
@@ -19,9 +21,10 @@ import shutil
 from tempfile import TemporaryDirectory
 import time
 from typing import Any
+import unicodedata
 from uuid import uuid4
 
-from .filename_utils import normalize_filename_component
+from .schemas import VideoMetadata
 
 ROOT_NAME = ".youtube-toolkit"
 # The title in a video's folder name is cut to this many characters so paths stay short; even in a four-byte script that and the ID stay under Linux's 255-byte name limit.
@@ -29,6 +32,10 @@ FOLDER_TITLE_LENGTH = 60
 KEY_HASH_LENGTH = 12
 # A run killed before its cleanup, as by a timeout's SIGTERM, leaves its folder in tmp; no command runs this long, so older folders are such leftovers.
 STALE_TEMPORARY_SECONDS = 24 * 60 * 60
+REPEATED_UNDERSCORES = re.compile(r"_+")
+# Linux caps a file name at 255 bytes and scripts such as Chinese take three a character, so the title and channel are cut by bytes, leaving room for the longest label and the names yt-dlp gives its partial files.
+TITLE_BYTES = 120
+CHANNEL_BYTES = 60
 
 
 @dataclass(frozen=True, slots=True)
@@ -140,6 +147,29 @@ def temporary_directory(prefix: str) -> Generator[Path]:
         yield Path(path)
 
 
+def filename_stem(metadata: VideoMetadata, label: str) -> str:
+    """`TITLE_CHANNEL_LABEL`, leaving out empty parts; a video without a title goes by its ID.
+
+    The label is the toolkit's own, such as `1080p_00h01m02.812s`, so it stays as given and keeps its time's dot.
+    """
+    parts = (
+        _clipped(normalize_filename_component(metadata.title or ""), TITLE_BYTES)
+        or metadata.video_id,
+        _clipped(normalize_filename_component(metadata.channel or ""), CHANNEL_BYTES),
+        label,
+    )
+    return "_".join(part for part in parts if part)
+
+
+def normalize_filename_component(value: str) -> str:
+    """Every character but letters, marks, and digits of any script becomes an underscore, runs of them one, so a name is legal on every system, safe unquoted in a shell, and splits into words at underscores alone: `  GPT-5.6 vs. o3: "Live" [4K]? ` → `GPT_5_6_vs_o3_Live_4K`."""
+    replaced = "".join(
+        character if unicodedata.category(character)[0] in "LMN" else "_"
+        for character in unicodedata.normalize("NFKC", value)
+    )
+    return REPEATED_UNDERSCORES.sub("_", replaced).strip("_")
+
+
 def _root() -> Path:
     """Made on first use with a `.gitignore` of `*`, as pytest and Ruff do for their folders, so downloaded media never reaches a commit."""
     root = artifact_root()
@@ -165,3 +195,8 @@ def _record_stems(identifier: str, fetched_at: datetime) -> Iterator[str]:
 
 def _record_label(identifier: str) -> str:
     return re.sub(r"[^\w.@-]+", "_", identifier).strip(" ._")[:48] or "request"
+
+
+def _clipped(text: str, limit: int) -> str:
+    """At most limit UTF-8 bytes, never half a character."""
+    return text.encode()[:limit].decode(errors="ignore").rstrip("_")

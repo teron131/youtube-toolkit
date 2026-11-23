@@ -12,6 +12,7 @@ from pydantic import BaseModel, Field
 
 from .artifacts import Cached, reuse, video_directory
 from .config import LLMConfig
+from .execution import step
 from .llm import ChatModel
 from .prompts import (
     OWN_LANGUAGE,
@@ -25,7 +26,7 @@ from .prompts import (
     TARGET_LANGUAGE,
 )
 from .schemas import TranscriptDocument
-from .sentences import split_sentences
+from .transcript import split_sentences
 
 HASH_LENGTH = 6
 # A sentence's reference is its number and a hash of its text, so a miscounted number does not copy the wrong sentence.
@@ -110,6 +111,7 @@ def summarize_transcript(
 def _summarize(
     document: TranscriptDocument, config: LLMConfig, *, language: str | None
 ) -> dict[str, str]:
+    step("summarizing the transcript with %s", config.model)
     metadata = document.metadata
     video = SUMMARY_VIDEO.format(
         title=metadata.title or "",

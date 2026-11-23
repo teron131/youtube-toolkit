@@ -10,28 +10,29 @@ from dataclasses import asdict, replace
 from pathlib import Path
 from typing import Any, Literal, Protocol
 
-from .artifacts import Cached, reuse, temporary_directory, video_directory
-from .convert_zh import convert_zh, is_japanese
-from .identity import VideoRef, require_video_id
-from .names import metadata_names
-from .schemas import (
+from ..artifacts import Cached, reuse, temporary_directory, video_directory
+from ..convert_zh import convert_zh, is_japanese
+from ..execution import step
+from ..identity import VideoRef, require_video_id
+from ..schemas import (
     SpeechTranscription,
     TranscriptDocument,
     TranscriptSegment,
     VideoMetadata,
     normalize_text,
 )
-from .stt import (
+from ..stt import (
     cloud_stt_configured,
     local_stt_installed,
     transcribe_in_cloud,
     transcribe_locally,
 )
-from .youtube import (
+from ..youtube import (
     CaptionTranscriptUnavailable,
     YtDlpClient,
     fetch_caption_transcript,
 )
+from .names import metadata_names
 
 # Ranks manual subtitles only; automatic captions are taken in the video's spoken language, whatever it is.
 SUBTITLE_LANGUAGES = (
@@ -48,7 +49,7 @@ SUBTITLE_LANGUAGES = (
 
 
 class TranscriptClient(Protocol):
-    def metadata(self, video_ref: VideoRef, /) -> dict[str, Any]: ...
+    def metadata(self, video_ref: VideoRef, /, *, streams: bool) -> dict[str, Any]: ...
 
     def download_transcription_audio(
         self, metadata: dict[str, Any], directory: Path, /
@@ -71,7 +72,10 @@ def fetch_transcript(
     if metadata is not None and metadata.get("id") != require_video_id(video_ref):
         raise ValueError("Supplied metadata does not match requested video")
     fetcher = client or YtDlpClient()
-    payload = fetcher.metadata(video_ref) if metadata is None else metadata
+    # Captions need no stream addresses, and speech-to-text looks the video up again for them, so this lookup skips the player challenge.
+    payload = (
+        fetcher.metadata(video_ref, streams=False) if metadata is None else metadata
+    )
     video = VideoMetadata.from_yt_dlp(payload)
     entry = reuse(
         video_directory(video.video_id, video.title) / "transcripts",
@@ -103,6 +107,7 @@ def _fetch_document(
             transcribe = None if stt == "never" else _stt_transcriber()
             if transcribe is None:
                 raise
+            step("no captions to use, so transcribing the sound")
             document = _fetch_stt_transcript(
                 metadata, client=client, transcribe=transcribe
             )
@@ -134,7 +139,10 @@ def _fetch_stt_transcript(
 ) -> TranscriptDocument:
     metadata = VideoMetadata.from_yt_dlp(metadata_payload)
     with temporary_directory("audio-") as directory:
-        audio_path = client.download_transcription_audio(metadata_payload, directory)
+        # The metadata a transcript starts from may lack stream addresses, so the sound comes from a lookup that solves the player challenge.
+        audio_path = client.download_transcription_audio(
+            client.metadata(metadata.video_id, streams=True), directory
+        )
         transcription = transcribe(audio_path, metadata_names(metadata))
     return TranscriptDocument(
         metadata=metadata,

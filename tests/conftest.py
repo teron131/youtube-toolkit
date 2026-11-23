@@ -1,6 +1,7 @@
-"""Keeps every test off the user's saved settings, environment keys, and installed local embedding models."""
+"""Keeps every test off the user's saved settings, environment keys, installed local embedding models, and shared yt-dlp slots."""
 
 import os
+import tempfile
 
 import pytest
 
@@ -21,3 +22,8 @@ def isolate_saved_config(monkeypatch, tmp_path) -> None:
 @pytest.fixture(autouse=True)
 def without_local_embeddings(monkeypatch) -> None:
     monkeypatch.setattr(local_embeddings, "find_spec", lambda _name: None)
+
+
+@pytest.fixture(autouse=True)
+def isolate_machine_slots(monkeypatch, tmp_path) -> None:
+    monkeypatch.setattr(tempfile, "tempdir", str(tmp_path))

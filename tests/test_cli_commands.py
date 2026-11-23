@@ -84,8 +84,9 @@ def test_video_command_saves_metadata_alone_without_part_flags(
     monkeypatch, tmp_path, capsys
 ) -> None:
     class FakeClient:
-        def metadata(self, video_ref: str) -> dict[str, object]:
+        def metadata(self, video_ref: str, *, streams: bool) -> dict[str, object]:
             assert video_ref == "JpSHyEIZ_bo"
+            assert not streams
             return {
                 "id": "JpSHyEIZ_bo",
                 "title": "Example",
@@ -206,14 +207,14 @@ def test_comments_search_saves_matches_and_records_the_full_sample(
             if comment["id"] in expected_ids
         ],
     }
-    assert captured.err == ""
+    assert captured.err == f"youtube: sampling up to {limit} top comments\n"
     assert len(calls) == 1
     command = calls[0]
     assert "--skip-download" in command
     assert "--no-playlist" in command
     assert "--write-comments" in command
     assert command[command.index("--extractor-args") + 1] == (
-        f"youtube:comment_sort=top;max_comments={limit},all,0,0,1"
+        f"youtube:comment_sort=top;max_comments={limit},all,0,0,1;player_skip=js"
     )
     [record_path] = (tmp_path / ".youtube-toolkit/records/comments").glob("*.json")
     assert json.loads(record_path.read_text(encoding="utf-8")) == {
@@ -328,7 +329,7 @@ def metadata_calls(monkeypatch):
     calls = []
 
     class Client:
-        def metadata(self, video_ref):
+        def metadata(self, video_ref, *, streams):
             calls.append(video_ref)
             return {"id": "JpSHyEIZ_bo", "title": "Ray tracing"}
 
@@ -374,7 +375,7 @@ def test_video_transcript_saves_a_reading_copy_and_reuses_the_fetch(
         return document
 
     monkeypatch.setattr(
-        "youtube_toolkit.transcript.fetch_caption_transcript", fetch_captions
+        "youtube_toolkit.transcript.fetch.fetch_caption_transcript", fetch_captions
     )
     header = (
         "# What is DARKMATTER ?\n\n"
@@ -683,7 +684,8 @@ def downloads(monkeypatch):
     calls = []
 
     class Client:
-        def metadata(self, _video_ref):
+        def metadata(self, _video_ref, *, streams):
+            assert streams
             return DOWNLOAD_METADATA
 
         def download_media(self, metadata, path, **options):
@@ -781,7 +783,7 @@ def test_a_range_downloads_in_bounded_requests_youtube_does_not_throttle(
 ) -> None:
     calls = []
 
-    def fake_run(command, input, capture_output, text, check, timeout):
+    def fake_run(command, input, stdout, stderr, text, check, timeout):
         calls.append(command)
         Path(command[command.index("--output") + 1]).write_bytes(b"media")
         return SimpleNamespace(returncode=0, stderr="")
@@ -958,10 +960,12 @@ def test_clips_download_in_one_run_from_fetched_metadata_and_come_back_in_order(
     calls = []
     metadata = {"id": "JpSHyEIZ_bo", "formats": []}
 
-    def fake_run(command, input, capture_output, text, check, timeout):
+    def fake_run(command, input, stdout, stderr, text, check, timeout):
         calls.append((command, input))
-        stdout = f"75 {tmp_path}/75.mp4\n10 {tmp_path}/10.mp4\n"
-        return SimpleNamespace(returncode=0, stderr="", stdout=stdout)
+        Path(command[command.index("--print-to-file") + 2]).write_text(
+            f"75 {tmp_path}/75.mp4\n10 {tmp_path}/10.mp4\n"
+        )
+        return SimpleNamespace(returncode=0, stderr="")
 
     monkeypatch.setattr("youtube_toolkit.youtube.client.subprocess.run", fake_run)
 

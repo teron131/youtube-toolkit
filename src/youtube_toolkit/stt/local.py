@@ -14,6 +14,7 @@ from typing import TYPE_CHECKING, Any
 import warnings
 
 from ..config import DEFAULT_LOCAL_STT_MODEL, local_stt_model
+from ..execution import step
 from ..ffmpeg_utils import SAMPLE_RATE, decode_audio
 from ..huggingface_utils import model_downloaded, quiet_transformers, torch_device
 from ..schemas import SpeechTranscription, TranscriptSegment
@@ -66,6 +67,7 @@ def transcribe_locally(audio_path: Path) -> SpeechTranscription:
 
     The language is left for the model to work out, so the result carries none.
     """
+    step("transcribing the sound locally with %s", local_stt_model())
     pieces = split_at_quiet_points(decode_audio(audio_path))
     recognizer = load_recognizer()
     # Pieces run one at a time: batching them on an Apple GPU returned truncated text.

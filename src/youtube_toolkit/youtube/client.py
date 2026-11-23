@@ -15,7 +15,7 @@ from typing import Any
 from urllib.parse import unquote, urlencode, urlparse
 
 from ..artifacts import write_record
-from ..execution import retry_transient
+from ..execution import PROGRESS_PREFIX, machine_slot, retry_transient, step
 from ..identity import VideoRef, normalize_youtube_url, require_video_id
 
 SEARCH_SORT_PARAMS = {
@@ -27,12 +27,14 @@ STT_AUDIO_FORMAT_SELECTOR = "bestaudio[ext=m4a]/bestaudio[ext=mp4]/bestaudio[ext
 DOWNLOAD_AUDIO_FORMAT = "bestaudio[ext=m4a]"
 # ffmpeg cuts a range from one open-ended request, which YouTube throttles to about playback speed, so it asks in bounded requests of the size yt-dlp's own YouTube downloads use.
 RANGE_REQUEST_BYTES = 10 * 1024 * 1024
-# yt-dlp prints `SECTION_START PATH` for each clip it saves: `75 /DIR/75.mp4`.
+# yt-dlp writes `SECTION_START PATH` for each clip it saves: `75 /DIR/75.mp4`.
 CLIP_PRINT_TEMPLATE = "after_move:%(section_start)s %(filepath)s"
 AUDIO_PRINT_TEMPLATE = "after_move:%(filepath)s"
 # A metadata, search, or listing request that takes over a minute is stuck.
 YTDLP_REQUEST_TIMEOUT_SECONDS = 60
 MAX_CONCURRENT_METADATA_FETCHES = 8
+# Every toolkit process with the same temporary directory shares these, because agents run many commands at once and a lookup that solves YouTube's player challenge takes about 400 MB with its Deno process.
+MAX_YTDLP_PROCESSES = 8
 # Sized for a two-hour 720p video at YouTube's slowest observed download rate.
 YTDLP_DOWNLOAD_TIMEOUT_SECONDS = 10 * 60
 # YouTube refuses requests in short bursts, so a refused process is retried after growing pauses.
@@ -42,14 +44,27 @@ FORBIDDEN_BACKOFF_SECONDS = 5.0
 TRANSLATED_TRACK_URL = re.compile(r"[?&]tlang=")
 # yt-dlp runs as a module of this interpreter, so the installed package version is the one used.
 YTDLP_COMMAND = (sys.executable, "-m", "yt_dlp", "--no-cache-dir")
+# Downloads print yt-dlp's own progress lines, which go to stdout, so a download's stdout is this process's stderr: `youtube: 1280x720  45.0% of  312.00MiB at   12.00MiB/s ETA 00:20` every few seconds.
+PROGRESS_ARGUMENTS = (
+    "--progress",
+    "--newline",
+    "--progress-delta",
+    "5",
+    "--progress-template",
+    f"download:{PROGRESS_PREFIX}%(info.resolution)s %(progress._default_template)s",
+)
+STDERR_DESCRIPTOR = 2
 
 
 class YtDlpForbidden(RuntimeError): ...
 
 
 class YtDlpClient:
-    def metadata(self, video_ref: VideoRef) -> dict[str, Any]:
-        """Machine-translated caption tracks are dropped before the response is returned or recorded."""
+    def metadata(self, video_ref: VideoRef, *, streams: bool = True) -> dict[str, Any]:
+        """Machine-translated caption tracks are dropped before the response is returned or recorded.
+
+        Without `streams`, yt-dlp skips YouTube's player challenge and the Deno process that solves it, so formats that need the challenge are missing, possibly all of them, and the response is unfit for downloads; titles, dates, counts, chapters, and captions are unaffected.
+        """
         return self._json(
             [
                 *YTDLP_COMMAND,
@@ -57,6 +72,15 @@ class YtDlpClient:
                 "--skip-download",
                 "--sponsorblock-mark",
                 "default",
+                *(
+                    []
+                    if streams
+                    else [
+                        "--extractor-args",
+                        "youtube:player_skip=js",
+                        "--ignore-no-formats-error",
+                    ]
+                ),
                 normalize_youtube_url(video_ref),
             ],
             namespace="metadata",
@@ -66,7 +90,7 @@ class YtDlpClient:
         )
 
     def comments(self, video_ref: VideoRef, *, limit: int) -> dict[str, Any]:
-        """The extractor arguments fetch up to `limit` Top-sorted comments and no replies.
+        """The extractor arguments fetch up to `limit` Top-sorted comments and no replies, and skip the player challenge, since nothing reads the formats, so a video left with none still yields its comments.
 
         The response is not recorded here; the comment workflow records a lean copy.
         """
@@ -79,7 +103,8 @@ class YtDlpClient:
                 "--no-playlist",
                 "--write-comments",
                 "--extractor-args",
-                f"youtube:comment_sort=top;max_comments={limit},all,0,0,1",
+                f"youtube:comment_sort=top;max_comments={limit},all,0,0,1;player_skip=js",
+                "--ignore-no-formats-error",
                 normalize_youtube_url(video_ref),
             ],
             error_message="yt-dlp comments request failed",
@@ -104,6 +129,9 @@ class YtDlpClient:
                 "--no-warnings",
                 "--dump-single-json",
                 "--flat-playlist",
+                # Results show only how long ago each video was uploaded, which this turns into an approximate timestamp.
+                "--extractor-args",
+                "youtubetab:approximate_date",
                 "--playlist-end",
                 str(fetch),
                 search_url,
@@ -135,25 +163,28 @@ class YtDlpClient:
         self, metadata: dict[str, Any], directory: Path
     ) -> Path:
         """Saves the sound in directory, which the caller removes along with any partial files."""
-        result = _download(
+        step("downloading the sound")
+        saved = directory / "saved.txt"
+        _download(
             [
                 *YTDLP_COMMAND,
+                "--quiet",
                 "--no-warnings",
                 "--format",
                 STT_AUDIO_FORMAT_SELECTOR,
                 "--output",
                 str(Path(_literal_template(directory)) / "audio.%(ext)s"),
-                "--print",
+                "--print-to-file",
                 AUDIO_PRINT_TEMPLATE,
+                _literal_template(saved),
             ],
             metadata,
             action="audio download",
             timeout_seconds=YTDLP_DOWNLOAD_TIMEOUT_SECONDS,
         )
-        audio = Path(result.stdout.strip())
-        if not audio.is_file():
+        if not saved.is_file():
             raise RuntimeError(f"yt-dlp completed but saved no audio in {directory}")
-        return audio
+        return Path(saved.read_text(encoding="utf-8").strip())
 
     def download_media(
         self,
@@ -180,6 +211,11 @@ class YtDlpClient:
             command.append("--force-overwrites")
         if height is not None:
             command += ["--merge-output-format", "mp4"]
+        step(
+            "downloading the sound"
+            if height is None
+            else f"downloading the {height}p video"
+        )
         _download(
             command,
             metadata,
@@ -216,6 +252,7 @@ class YtDlpClient:
         # yt-dlp judges --max-filesize by the whole stream, which would refuse a short section of a long video, so a section is checked only once saved.
         if max_bytes is not None and section is None:
             command += ["--max-filesize", str(max_bytes)]
+        step("downloading the %dp picture without sound", height)
         _download(
             command,
             metadata,
@@ -239,27 +276,32 @@ class YtDlpClient:
     ) -> list[Path]:
         """Writes the picture alone of each section in seconds, no taller than `height`, as its own clip in directory, all in one yt-dlp run; clips come back in sections' order, each opened on the first frame at or after its start."""
         directory.mkdir(parents=True, exist_ok=True)
-        result = _download(
+        step("downloading %d short %dp clips", len(sections), height)
+        saved = directory / "saved.txt"
+        _download(
             [
                 *YTDLP_COMMAND,
+                "--quiet",
                 "--no-warnings",
                 "--format",
                 _silent_video_format(height),
                 "--output",
                 str(Path(_literal_template(directory)) / "%(section_start)s.%(ext)s"),
-                "--print",
+                "--print-to-file",
                 CLIP_PRINT_TEMPLATE,
+                _literal_template(saved),
                 *_range_arguments(sections),
             ],
             metadata,
             action="clip download",
             timeout_seconds=timeout_seconds,
         )
+        lines = (
+            saved.read_text(encoding="utf-8").splitlines() if saved.is_file() else []
+        )
         clips = {
             float(start): Path(path)
-            for start, path in (
-                line.split(" ", 1) for line in result.stdout.splitlines() if line
-            )
+            for start, path in (line.split(" ", 1) for line in lines if line)
         }
         missing = [start for start, _ in sections if start not in clips]
         if missing:
@@ -307,13 +349,14 @@ def _download(
     *,
     action: str,
     timeout_seconds: int,
-) -> subprocess.CompletedProcess[str]:
+) -> None:
     """Starts yt-dlp from metadata already fetched rather than the video's address, sparing it a lookup of the video that takes seconds; when the metadata's stream addresses have expired or are refused, yt-dlp looks the video up afresh itself."""
-    return _run(
-        [*command, "--load-info-json", "-"],
+    _run(
+        [*command, *PROGRESS_ARGUMENTS, "--load-info-json", "-"],
         action=action,
         timeout_seconds=timeout_seconds,
         stdin=json.dumps(metadata),
+        show_progress=True,
     )
 
 
@@ -375,25 +418,31 @@ def _run(
     timeout_seconds: int,
     failure_message: str | None = None,
     stdin: str | None = None,
+    show_progress: bool = False,
 ) -> subprocess.CompletedProcess[str]:
-    """A process YouTube refuses with HTTP 403 is rerun after a pause, because a fresh run requests new media URLs."""
+    """`show_progress` sends yt-dlp's output to this process's stderr instead of returning it; a process YouTube refuses with HTTP 403 is rerun after a pause, because a fresh run requests new media URLs."""
 
     def attempt() -> subprocess.CompletedProcess[str]:
-        try:
-            result = subprocess.run(  # noqa: S603 - fixed yt-dlp executable prefix and argument list.
-                command,
-                input=stdin,
-                capture_output=True,
-                text=True,
-                check=False,
-                timeout=timeout_seconds,
-            )
-        except subprocess.TimeoutExpired as error:
-            raise RuntimeError(
-                f"yt-dlp {action} timed out after {timeout_seconds} seconds"
-            ) from error
-        except OSError as error:
-            raise RuntimeError(f"Could not start yt-dlp {action}: {error}") from error
+        # The slot is held only while yt-dlp runs, so the timeout never counts time spent queueing and a refused process frees its slot during the pause.
+        with machine_slot("yt-dlp", slots=MAX_YTDLP_PROCESSES):
+            try:
+                result = subprocess.run(  # noqa: S603 - fixed yt-dlp executable prefix and argument list.
+                    command,
+                    input=stdin,
+                    stdout=STDERR_DESCRIPTOR if show_progress else subprocess.PIPE,
+                    stderr=subprocess.PIPE,
+                    text=True,
+                    check=False,
+                    timeout=timeout_seconds,
+                )
+            except subprocess.TimeoutExpired as error:
+                raise RuntimeError(
+                    f"yt-dlp {action} timed out after {timeout_seconds} seconds"
+                ) from error
+            except OSError as error:
+                raise RuntimeError(
+                    f"Could not start yt-dlp {action}: {error}"
+                ) from error
         if result.returncode != 0:
             message = (
                 result.stderr.strip() or failure_message or f"yt-dlp {action} failed"

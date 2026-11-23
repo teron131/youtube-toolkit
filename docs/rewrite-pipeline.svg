@@ -1,10 +1,10 @@
 <!--
 Evidence (re-verify on update):
   Two routes: cli/commands.py video passes article=not args.timestamps; rewrite/workflow.py rewrite_transcript
-  Caption lines: transcript.py fetch_transcript; chapter marks from schemas.py VideoMetadata.chapters
+  Caption lines: transcript/fetch.py fetch_transcript; chapter marks from schemas.py VideoMetadata.chapters
   In place: rewrite/timestamped.py rewrite_lines, LINES_PER_BATCH 20 with CONTEXT_LINES neighbours, and _aligned, where a missing ID makes the entry before it span both lines
   Dropped filler: prompts.py CORRECT_LINES and CORRECT_ARTICLE fix slips and drop filler sounds, keeping the wording
-  Sentences: sentences.py split_sentences, from the start of the line a sentence begins in to the end of the line it ends in
+  Sentences: transcript/sentences.py split_sentences, from the start of the line a sentence begins in to the end of the line it ends in
   Turning points and chapter openings: rewrite/article.py _find_turning_points (reply: IDs, then CHAPTERn [LINEm]) and _placed_chapters
   Paragraphs rewritten whole under "## title": rewrite/article.py _rewrite_paragraphs, rewrite_article
   Request format and checks: rewrite/requests.py request_header, request, numbered, replies, ATTEMPTS 3, run_batches; rewrite/timestamped.py and rewrite/article.py ask again until every ID is back

@@ -17,7 +17,7 @@ from ..embeddings import (
     LocalTextEmbeddingClient,
     local_embedding_installed,
 )
-from ..execution import collect_concurrently
+from ..execution import collect_concurrently, step
 from ..schemas import TranscriptDocument
 from ..transcript import fetch_transcript
 from .candidates import ChunkResult, VideoResult, video_fields, video_result
@@ -57,6 +57,7 @@ def search_transcripts(
         query_embeddings = [
             embedder.embed(query) for query in dict.fromkeys(request.queries)
         ]
+        step("ranking %d titles by meaning", len(candidates))
         candidates, title_failures = shortlist_by_title(
             candidates,
             query_embeddings,
@@ -66,6 +67,7 @@ def search_transcripts(
         )
         documents, transcript_failures = fetch_semantic_transcripts(candidates)
         chunks = prepare_transcript_chunks(candidates, documents)
+        step("embedding %d transcript chunks", len(chunks))
         vectors, chunk_failures = embedder.embed([chunk.text for chunk in chunks])
     if not vectors:
         raise unprepared_embeddings_error(
@@ -177,6 +179,7 @@ def fetch_semantic_transcripts(
             fresh=False,
         ).value
 
+    step("fetching the transcripts of %d videos", len(candidates))
     documents, failures = collect_concurrently(
         {candidate["id"]: candidate for candidate in candidates},
         fetch,

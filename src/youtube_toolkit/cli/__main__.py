@@ -1,4 +1,4 @@
-"""CLI entrypoint: command results go to stdout, and expected failures become one stderr line with exit status 1."""
+"""CLI entrypoint: command results go to stdout, while progress lines and expected failures go to stderr, a failure as one line with exit status 1."""
 
 from __future__ import annotations
 
@@ -6,6 +6,7 @@ import io
 import json
 import sys
 
+from ..execution import shown_on_stderr
 from .parser import build_parser
 
 
@@ -16,17 +17,19 @@ def main(argv: list[str] | None = None) -> int:
             stream.reconfigure(encoding="utf-8")
     parser = build_parser()
     args = parser.parse_args(argv)
-    try:
-        payload = args.handler(args)
-        if args.command == "doctor":
-            print(payload)
-        else:
-            json.dump(payload, sys.stdout, indent=2, ensure_ascii=False)
-            print()
-        return 0
-    except (RuntimeError, ValueError, OSError) as exc:
-        print(f"error: {exc}", file=sys.stderr)
-        return 1
+    # Agents read a silent command as hung and may rerun it, so each stage reports on stderr, leaving stdout to the result.
+    with shown_on_stderr():
+        try:
+            payload = args.handler(args)
+            if args.command == "doctor":
+                print(payload)
+            else:
+                json.dump(payload, sys.stdout, indent=2, ensure_ascii=False)
+                print()
+            return 0
+        except (RuntimeError, ValueError, OSError) as exc:
+            print(f"error: {exc}", file=sys.stderr)
+            return 1
 
 
 if __name__ == "__main__":

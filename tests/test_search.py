@@ -228,17 +228,33 @@ def test_default_filters_run_before_youtube_date_metadata_fetch(
                 "view_count": 5_000,
                 "duration": 600,
             },
+            {
+                "id": "ccccccccccc",
+                "title": "Listed as two months old",
+                "view_count": 5_000,
+                "duration": 600,
+                "timestamp": 1777593600,  # 2026-05-01
+            },
+            {
+                "id": "ddddddddddd",
+                "title": "Listed just before the cutoff",
+                "view_count": 5_000,
+                "duration": 600,
+                "timestamp": 1782604800,  # 2026-06-28
+            },
         ]
 
+    upload_dates = {"bbbbbbbbbbb": "20260702", "ddddddddddd": "20260620"}
     metadata_calls: list[str] = []
 
     class FakeYtDlpClient:
-        def metadata(self, video_id: str) -> dict:
+        def metadata(self, video_id: str, *, streams: bool) -> dict:
+            assert not streams
             metadata_calls.append(video_id)
             return {
                 "id": video_id,
                 "title": "New enough",
-                "upload_date": "20260702",
+                "upload_date": upload_dates[video_id],
                 "view_count": 5_000,
                 "duration": 600,
             }
@@ -255,10 +271,36 @@ def test_default_filters_run_before_youtube_date_metadata_fetch(
         )
     )
 
-    assert metadata_calls == ["bbbbbbbbbbb"]
+    assert sorted(metadata_calls) == ["bbbbbbbbbbb", "ddddddddddd"]
     assert [result["video_id"] for result in results] == ["bbbbbbbbbbb"]
     assert results[0]["upload_date"] == "2026-07-02"
     assert search_transcript_side_effects["fetched"] == []
+
+
+def test_relevance_search_stops_fetching_metadata_once_enough_results_pass(
+    monkeypatch,
+) -> None:
+    video_ids = [f"video{index:06d}" for index in range(20)]
+
+    def fake_search_youtube(query: str, *, fetch_limit: int, sort: str) -> list[dict]:
+        return [{"id": video_id, "title": video_id} for video_id in video_ids]
+
+    metadata_calls: list[str] = []
+
+    class FakeYtDlpClient:
+        def metadata(self, video_id: str, *, streams: bool) -> dict:
+            metadata_calls.append(video_id)
+            return {"id": video_id, "title": video_id, "upload_date": "20260702"}
+
+    monkeypatch.setattr(search_discovery, "search_youtube", fake_search_youtube)
+    monkeypatch.setattr(search_workflow, "YtDlpClient", FakeYtDlpClient)
+
+    results = video_results(
+        SearchRequest(queries=("Claude Fable 5",), limit=3, uploaded_after="2026-07-01")
+    )
+
+    assert sorted(metadata_calls) == video_ids[:8]
+    assert [result["video_id"] for result in results] == video_ids[:3]
 
 
 def test_youtube_relevance_search_interlaces_queries(
@@ -604,7 +646,7 @@ def test_channel_search_dedupes_and_sorts_by_recency(monkeypatch) -> None:
     metadata_calls: list[str] = []
 
     class UnavailableYtDlpClient:
-        def metadata(self, video_id: str) -> dict:
+        def metadata(self, video_id: str, *, streams: bool) -> dict:
             metadata_calls.append(video_id)
             raise RuntimeError("metadata unavailable")
 
@@ -679,7 +721,7 @@ def test_channel_search_can_sort_by_popularity(monkeypatch) -> None:
     metadata_calls: list[str] = []
 
     class UnavailableYtDlpClient:
-        def metadata(self, video_id: str) -> dict:
+        def metadata(self, video_id: str, *, streams: bool) -> dict:
             metadata_calls.append(video_id)
             raise RuntimeError("metadata unavailable")
 
@@ -734,7 +776,7 @@ def test_channel_search_fetches_metadata_missing_from_flat_listings(
     metadata_calls: list[str] = []
 
     class FakeYtDlpClient:
-        def metadata(self, video_id: str) -> dict:
+        def metadata(self, video_id: str, *, streams: bool) -> dict:
             metadata_calls.append(video_id)
             return {"id": video_id, "duration": 600, **full_metadata[video_id]}
 
@@ -781,7 +823,7 @@ def test_channel_date_filter_stops_hydrating_after_listing_passes_cutoff(
     metadata_calls: list[str] = []
 
     class FakeYtDlpClient:
-        def metadata(self, video_id: str) -> dict:
+        def metadata(self, video_id: str, *, streams: bool) -> dict:
             metadata_calls.append(video_id)
             day = 20 - video_ids.index(video_id)
             return {"id": video_id, "upload_date": f"202607{day:02d}", "duration": 600}
@@ -1155,7 +1197,7 @@ def test_date_filter_runs_before_transcript_fetch(
     metadata_calls: list[str] = []
 
     class FakeYtDlpClient:
-        def metadata(self, video_id: str) -> dict:
+        def metadata(self, video_id: str, *, streams: bool) -> dict:
             metadata_calls.append(video_id)
             return full_metadata[video_id]
 

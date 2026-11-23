@@ -23,6 +23,7 @@ from ..decisions import (
     decide_each,
     image_asset,
 )
+from ..execution import step
 from .text import SOUND_ANNOTATION
 
 if TYPE_CHECKING:
@@ -121,6 +122,8 @@ class DecisionRequests:
         consequence: str,
     ) -> list[dict[str, float] | None]:
         """Each input's answers as probabilities, None where its request failed."""
+        if inputs:
+            step("sending %s requests to %s: %d", noun, self._config.model, len(inputs))
         rows = (
             decide_each(self._config, questions=questions, inputs=inputs)
             if inputs

@@ -1,13 +1,52 @@
-"""Execution policies for retried operations and partial-result worker pools."""
+"""Execution policies for retried operations, partial-result worker pools, and slots shared across processes, plus the progress lines that name each stage as it starts.
+
+Progress lines are logged at INFO: the CLI shows them on stderr, and code using the toolkit as a library sees them only once it configures logging.
+"""
 
 from __future__ import annotations
 
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Generator, Mapping
 from concurrent.futures import ThreadPoolExecutor, as_completed
+from contextlib import contextmanager
+import logging
+import os
+from pathlib import Path
+import sys
+import tempfile
+import threading
 import time
 import urllib.error
 
+from filelock import FileLock, Timeout
+
 _RETRYABLE_HTTP_STATUS_CODES = frozenset({408, 425, 429, 500, 502, 503, 504})
+# A waiter polls every slot instead of blocking on one, which could stay asleep while another slot frees.
+_SLOT_POLL_SECONDS = 0.25
+# Taken by the first thread to wait and never released, so a process prints the wait notice once however many of its threads queue together.
+_wait_noticed = threading.Lock()
+# Starts every stderr line the CLI prints apart from errors, yt-dlp's own download progress included.
+PROGRESS_PREFIX = "youtube: "
+
+logger = logging.getLogger(__name__)
+
+
+def step(message: str, *args: object) -> None:
+    """`args` fill %-style placeholders in message, as in logging."""
+    logger.info(message, *args)
+
+
+@contextmanager
+def shown_on_stderr() -> Generator[None]:
+    """Shows progress lines, and the toolkit's own warnings with them, on stderr for the block."""
+    handler = logging.StreamHandler(sys.stderr)
+    handler.setFormatter(logging.Formatter(f"{PROGRESS_PREFIX}%(message)s"))
+    package = logging.getLogger(__package__)
+    package.setLevel(logging.INFO)
+    package.addHandler(handler)
+    try:
+        yield
+    finally:
+        package.removeHandler(handler)
 
 
 def retry_transient[Result](
@@ -86,3 +125,49 @@ def collect_concurrently[JobKey, Job, Result](
             except Exception as error:
                 failures[key] = error
     return completed, failures
+
+
+@contextmanager
+def machine_slot(pool: str, *, slots: int) -> Generator[None]:
+    """Waits for one of the pool's `slots` and holds it for the block, so the limit binds every thread of every process that shares the temporary directory.
+
+    Slots are OS file locks, which a killed process releases, so nothing goes stale. They live in the temporary directory because agent sandboxes that refuse writes elsewhere in the home folder allow it there; a sandbox that sets its own, such as Claude Code's, has a pool of its own.
+    """
+    # Linux shares one temporary directory among users, so each uid gets its own pool, by number since a container user may have no name; Windows already gives each user a temporary directory.
+    owner = f"-{os.getuid()}" if hasattr(os, "getuid") else ""
+    directory = Path(tempfile.gettempdir()) / f"youtube-toolkit{owner}" / pool
+    directory.mkdir(parents=True, exist_ok=True)
+    lock = _acquire_any(
+        pool,
+        [
+            # Kept lock files avoid the race where a deleted file is locked by one process and recreated by another; no soft-lock fallback, since a soft lock outlives a killed process.
+            FileLock(
+                directory / f"{index}.lock",
+                preserve_lock_file=True,
+                fallback_to_soft=False,
+            )
+            for index in range(slots)
+        ],
+    )
+    try:
+        yield
+    finally:
+        lock.release()
+
+
+def _acquire_any(pool: str, locks: list[FileLock]) -> FileLock:
+    while True:
+        for lock in locks:
+            try:
+                lock.acquire(blocking=False)
+            except Timeout:
+                continue
+            return lock
+        _notice_wait(pool, len(locks))
+        time.sleep(_SLOT_POLL_SECONDS)
+
+
+def _notice_wait(pool: str, slots: int) -> None:
+    """A queued command would otherwise look hung, and an agent may rerun it, adding to the load."""
+    if _wait_noticed.acquire(blocking=False):
+        step("waiting for a free %s slot, all %d in use", pool, slots)

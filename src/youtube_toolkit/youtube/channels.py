@@ -4,9 +4,10 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
+from functools import partial
 from typing import Any, Protocol
 
-from ..execution import collect_concurrently
+from ..execution import collect_concurrently, step
 from ..identity import ChannelRef, VideoRef, normalize_channel_url
 from ..schemas import parse_upload_date
 from .client import MAX_CONCURRENT_METADATA_FETCHES, YtDlpClient
@@ -26,7 +27,7 @@ class ChannelOptions:
 class ChannelVideosClient(Protocol):
     def channel_videos(self, channel_url: str, *, last: int) -> dict[str, Any]: ...
 
-    def metadata(self, video_ref: VideoRef, /) -> dict[str, Any]: ...
+    def metadata(self, video_ref: VideoRef, /, *, streams: bool) -> dict[str, Any]: ...
 
 
 def fetch_channel_videos(
@@ -43,6 +44,7 @@ def fetch_channel_videos(
     validate_channel_options(options)
     channel_url = normalize_channel_url(channel_ref)
     if options.days is None:
+        step("listing the latest %d uploads of %s", options.last, channel_url)
         return client.channel_videos(
             channel_url,
             last=options.last,
@@ -50,6 +52,7 @@ def fetch_channel_videos(
 
     cutoff_date = cutoff_date_for_days(options.days)
     window_size = max(options.last, MIN_DAYS_WINDOW)
+    step("listing the uploads of %s from the last %d days", channel_url, options.days)
     listing = client.channel_videos(channel_url, last=window_size)
     attempted: set[str] = set()
     upload_dates: dict[str, date] = {}
@@ -74,6 +77,7 @@ def fetch_channel_videos(
         if not batch:
             break
         attempted.update(batch)
+        step("looking up the upload dates of %d uploads", len(batch))
         batch_dates = fetch_upload_dates(client, batch)
         upload_dates |= batch_dates
         if not batch_dates or min(batch_dates.values()) < cutoff_date:
@@ -105,7 +109,7 @@ def fetch_upload_dates(
 ) -> dict[str, date]:
     metadata_by_id, _failures = collect_concurrently(
         {video_id: video_id for video_id in video_ids},
-        client.metadata,
+        partial(client.metadata, streams=False),
         max_workers=MAX_CONCURRENT_METADATA_FETCHES,
     )
     return {

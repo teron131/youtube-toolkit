@@ -7,9 +7,8 @@ from pathlib import Path
 import shutil
 from typing import Any, Literal, TypedDict
 
-from .artifacts import temporary_directory
+from .artifacts import filename_stem, temporary_directory
 from .ffmpeg_utils import decode_frame
-from .filename_utils import filename_stem
 from .schemas import VideoMetadata
 from .youtube import YtDlpClient
 

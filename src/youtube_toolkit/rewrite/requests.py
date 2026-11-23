@@ -6,9 +6,9 @@ from collections.abc import Callable
 import re
 
 from ..execution import collect_concurrently
-from ..names import repeated_names
 from ..prompts import HEADER, TRANSLATION_TARGET
 from ..schemas import TranscriptDocument
+from ..transcript import repeated_names
 
 MAX_WORKERS = 64
 # Counts attempts at a reply that is empty, misses an ID, or fails its step's checks; the SDK already retries transport failures.

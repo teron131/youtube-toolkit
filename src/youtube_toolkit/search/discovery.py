@@ -7,6 +7,7 @@ from functools import partial
 from itertools import chain
 from typing import Any
 
+from ..execution import step
 from ..identity import ChannelIdentity, extract_channel_identity
 from ..youtube import ChannelOptions, YtDlpClient, fetch_channel_videos
 from .candidates import interlace_relevance, parse_candidates
@@ -46,6 +47,7 @@ def search_youtube(
     fetch_limit: int,
     sort: str,
 ) -> list[dict[str, Any]]:
+    step('searching YouTube for "%s"', query)
     client = YtDlpClient()
     payload = client.search(
         query,

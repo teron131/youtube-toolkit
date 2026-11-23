@@ -24,7 +24,7 @@ def test_fetch_channel_videos_returns_provider_metadata() -> None:
             assert last == 1
             return openai_listing()
 
-        def metadata(self, video_id: str) -> dict:
+        def metadata(self, video_id: str, *, streams: bool) -> dict:
             pytest.fail("count listings need no per-video metadata")
 
     assert (
@@ -85,7 +85,7 @@ def test_unlimited_days_window_uses_bounded_first_fetch(monkeypatch) -> None:
                 ]
             }
 
-        def metadata(self, video_id: str) -> dict:
+        def metadata(self, video_id: str, *, streams: bool) -> dict:
             metadata_calls.append(video_id)
             return {"id": video_id, "upload_date": upload_dates[video_id]}
 
@@ -122,7 +122,7 @@ def test_days_window_grows_listing_and_dates_each_video_once(monkeypatch) -> Non
             listing_sizes.append(last)
             return {"entries": [{"id": video_id} for video_id in video_ids[:last]]}
 
-        def metadata(self, video_id: str) -> dict:
+        def metadata(self, video_id: str, *, streams: bool) -> dict:
             metadata_calls.append(video_id)
             if video_id == "video005":
                 raise RuntimeError("members-only video")
@@ -153,7 +153,7 @@ def test_days_window_stops_when_no_listed_video_can_be_dated() -> None:
                 "entries": [{"id": f"video{index:03d}"} for index in range(last or 0)]
             }
 
-        def metadata(self, video_id: str) -> dict:
+        def metadata(self, video_id: str, *, streams: bool) -> dict:
             metadata_calls.append(video_id)
             raise RuntimeError("members-only video")
 

@@ -7,6 +7,7 @@ from itertools import cycle
 from typing import Any
 
 from ..artifacts import write_record
+from ..execution import step
 from ..identity import VideoRef, normalize_youtube_url, require_video_id
 from .client import YtDlpClient
 
@@ -25,6 +26,7 @@ def search_comments(
     """
     if not 1 <= limit <= MAX_COMMENT_LIMIT:
         raise ValueError(f"--comment-limit must be between 1 and {MAX_COMMENT_LIMIT}")
+    step("sampling up to %d top comments", limit)
     payload = YtDlpClient().comments(video_ref, limit=limit)
     comments = payload.get("comments") or []
     document = {

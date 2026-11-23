@@ -5,9 +5,10 @@ Native relevance keeps YouTube's order, while recency and popularity sort locall
 
 from __future__ import annotations
 
+from functools import partial
 from typing import Any
 
-from ..execution import collect_concurrently
+from ..execution import collect_concurrently, step
 from ..schemas import normalize_upload_date
 from ..youtube import MAX_CONCURRENT_METADATA_FETCHES, YtDlpClient
 from .candidates import (
@@ -63,7 +64,13 @@ def collect_candidates(resolved: ResolvedRequest) -> list[dict[str, Any]]:
             if date_filtered
             else resolved.limit * YOUTUBE_OVERSAMPLE_FACTOR,
         )
-        return hydrate_candidates(entries, resolved, fields=fields)
+        # Results keep YouTube's relevance order, so the first `limit` candidates to pass are the results.
+        wanted = (
+            resolved.limit
+            if request.mode == "native" and resolved.sort == "relevance"
+            else None
+        )
+        return hydrate_candidates(entries, resolved, fields=fields, wanted=wanted)
     candidates: list[dict[str, Any]] = []
     for listing in channel_listings(
         request,
@@ -97,30 +104,40 @@ def hydrate_candidates(
     *,
     fields: frozenset[str],
     newest_first: bool = False,
+    wanted: int | None = None,
 ) -> list[dict[str, Any]]:
     """Flat listings can omit fields, so unknown values pass a lenient prefilter and only survivors missing a needed field are fetched.
 
-    A newest-first listing under an upload cutoff is fetched in batches that stop at the first video older than the cutoff.
+    A newest-first listing under an upload cutoff is fetched in batches that stop at the first video older than the cutoff, and with `wanted`, batches stop once that many candidates pass the filters; candidates after the stop are dropped.
     Failed fetches leave candidates unhydrated for the strict filter to judge.
-    Hydrated candidates keep the raw response under "metadata" for later stages to reuse.
+    Hydrated candidates keep the raw response under "metadata" for later stages to reuse; it is fetched without stream addresses, so it is unfit for downloads.
     """
     survivors = filter_candidates(candidates, resolved, allow_missing=True)
     stop_before = resolved.upload_cutoff if newest_first else None
     batch_size = (
-        MAX_CONCURRENT_METADATA_FETCHES if stop_before is not None else len(survivors)
+        MAX_CONCURRENT_METADATA_FETCHES
+        if stop_before is not None or wanted is not None
+        else len(survivors)
     )
+    lookups = sum(_missing(candidate, fields) for candidate in survivors)
+    if lookups:
+        step(
+            "%d of %d results may pass the filters; looking up %d of them",
+            len(survivors),
+            len(candidates),
+            lookups,
+        )
     client = YtDlpClient()
     hydrated: list[dict[str, Any]] = []
     for start in range(0, len(survivors), max(batch_size, 1)):
         batch = survivors[start : start + batch_size]
-        missing = {
-            candidate["id"]: candidate["id"]
-            for candidate in batch
-            if any(candidate.get(field) is None for field in fields)
-        }
         metadata_by_id, _failures = collect_concurrently(
-            missing,
-            client.metadata,
+            {
+                candidate["id"]: candidate["id"]
+                for candidate in batch
+                if _missing(candidate, fields)
+            },
+            partial(client.metadata, streams=False),
             max_workers=MAX_CONCURRENT_METADATA_FETCHES,
         )
         for candidate in batch:
@@ -142,5 +159,13 @@ def hydrate_candidates(
             and candidate["upload_date"] < stop_before
             for candidate in hydrated[start:]
         ):
+            step("reached uploads before %s; no more lookups needed", stop_before)
+            break
+        if wanted is not None and len(filter_candidates(hydrated, resolved)) >= wanted:
+            step("%d results pass the filters; no more lookups needed", wanted)
             break
     return hydrated
+
+
+def _missing(candidate: dict[str, Any], fields: frozenset[str]) -> bool:
+    return any(candidate.get(field) is None for field in fields)
