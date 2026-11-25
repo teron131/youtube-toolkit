@@ -7,6 +7,7 @@ from .request import (
     ChannelTarget,
     SearchRequest,
     parse_duration,
+    resolve_request,
 )
 from .workflow import search_videos
 
@@ -18,5 +19,6 @@ __all__ = [
     "SearchRequest",
     "VideoResult",
     "parse_duration",
+    "resolve_request",
     "search_videos",
 ]

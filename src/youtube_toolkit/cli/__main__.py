@@ -17,6 +17,15 @@ def main(argv: list[str] | None = None) -> int:
             stream.reconfigure(encoding="utf-8")
     parser = build_parser()
     args = parser.parse_args(argv)
+    if args.command is None:
+        # Agents run commands without a terminal, where a full-screen app would sit waiting for keys.
+        if not (sys.stdin.isatty() and sys.stdout.isatty()):
+            parser.error("the following arguments are required: command")
+        # Textual takes about as long to import as the rest of the CLI, so only the form pays for it.
+        from .tui import run_tui
+
+        run_tui()
+        return 0
     # Agents read a silent command as hung and may rerun it, so each stage reports on stderr, leaving stdout to the result.
     with shown_on_stderr():
         try:

@@ -68,7 +68,34 @@ PART_OPTIONS = {
     ("download",): ("quality", "at"),
     ("download", "vision"): ("start", "end"),
     ("comments",): ("comment_limit",),
+    ("transcript", "summary", "vision", "download"): ("fresh",),
 }
+
+
+def check_video_options(args: argparse.Namespace) -> None:
+    """Raises ValueError for any option combination or time that the video command refuses before fetching; the TUI runs it on every change."""
+    for parts, options in PART_OPTIONS.items():
+        if any(getattr(args, part) not in (None, False) for part in parts):
+            continue
+        for option in options:
+            if getattr(args, option) is not None:
+                flags = any_of([f"--{part}" for part in parts])
+                raise ValueError(f"--{option.replace('_', '-')} requires {flags}")
+    if args.download == "audio" and args.quality is not None:
+        raise ValueError("--quality applies only to video and frame downloads")
+    if args.at is not None and args.download != "frames":
+        raise ValueError("--at applies only to --download frames")
+    if args.at is not None and (args.start is not None or args.end is not None):
+        raise ValueError("--at gives its own times, so it cannot take --start or --end")
+    for time in [args.start, args.end, *(args.at or [])]:
+        parse_duration(time)
+
+
+def any_of(names: list[str]) -> str:
+    """Joins names as English does: `a or b`, and `a, b, or c` for more."""
+    if len(names) <= 2:
+        return " or ".join(names)
+    return f"{', '.join(names[:-1])}, or {names[-1]}"
 
 
 def video(args: argparse.Namespace) -> dict[str, Any]:
@@ -76,25 +103,8 @@ def video(args: argparse.Namespace) -> dict[str, Any]:
 
     Parts share one metadata fetch, which comments alone skip since their own request carries the title.
     """
-    for parts, options in PART_OPTIONS.items():
-        if any(getattr(args, part) not in (None, False) for part in parts):
-            continue
-        for option in options:
-            if getattr(args, option) is not None:
-                flags = " or ".join(f"--{part}" for part in parts)
-                raise ValueError(f"--{option.replace('_', '-')} requires {flags}")
-    if args.fresh and not (
-        args.transcript or args.summary is not None or args.vision or args.download
-    ):
-        raise ValueError(
-            "--fresh requires --transcript, --summary, --vision, or --download"
-        )
-    if args.download == "audio" and args.quality is not None:
-        raise ValueError("--quality applies only to video and frame downloads")
-    if args.at is not None and args.download != "frames":
-        raise ValueError("--at applies only to --download frames")
-    if args.at is not None and (args.start is not None or args.end is not None):
-        raise ValueError("--at gives its own times, so it cannot take --start or --end")
+    check_video_options(args)
+    fresh = bool(args.fresh)
     start = parse_duration(args.start)
     end = parse_duration(args.end)
     quality = args.quality or DEFAULT_DOWNLOAD_QUALITY
@@ -135,7 +145,7 @@ def video(args: argparse.Namespace) -> dict[str, Any]:
             stt="always" if args.stt else "fallback",
             client=client,
             metadata=video_payload,
-            fresh=args.fresh,
+            fresh=fresh,
         )
     comments = (
         _comments(
@@ -155,7 +165,7 @@ def video(args: argparse.Namespace) -> dict[str, Any]:
         # The summary reads the transcript as fetched rather than a translation of it, and writes in the --translate language itself.
         language = args.summary or args.translate
         summary = _summary(
-            summarize_transcript(transcript, llm, language=language, fresh=args.fresh),
+            summarize_transcript(transcript, llm, language=language, fresh=fresh),
             transcript.value,
             language,
             model=llm.model,
@@ -169,7 +179,7 @@ def video(args: argparse.Namespace) -> dict[str, Any]:
             quality=quality,
             start=start,
             end=end,
-            fresh=args.fresh,
+            fresh=fresh,
             client=client,
         )
         download = media
@@ -184,7 +194,7 @@ def video(args: argparse.Namespace) -> dict[str, Any]:
             payload(),
             [parse_duration(time) for time in args.at],
             quality=quality,
-            fresh=args.fresh,
+            fresh=fresh,
             client=client,
         )
     elif args.download is not None:
@@ -194,7 +204,7 @@ def video(args: argparse.Namespace) -> dict[str, Any]:
             quality=quality,
             start=start,
             end=end,
-            fresh=args.fresh,
+            fresh=fresh,
             client=client,
         )
     vision = None
@@ -207,7 +217,7 @@ def video(args: argparse.Namespace) -> dict[str, Any]:
             document=None if transcript is None else transcript.value,
             start=start,
             end=end,
-            fresh=args.fresh,
+            fresh=fresh,
             video_path=downloaded_video,
             **{
                 parameter: getattr(args, option)
@@ -224,7 +234,7 @@ def video(args: argparse.Namespace) -> dict[str, Any]:
             language=args.translate,
             refine=bool(args.refine),
             article=not args.timestamps,
-            fresh=args.fresh,
+            fresh=fresh,
         )
     parts = {
         "transcript": None
@@ -324,24 +334,24 @@ def stt_check(args: argparse.Namespace) -> dict[str, Any]:
 
 
 def search(args: argparse.Namespace) -> list[VideoResult] | list[ChunkResult]:
-    return search_videos(
-        SearchRequest(
-            queries=tuple(query for query in args.queries if query),
-            mode="native" if args.semantic is None else "semantic",
-            return_type=args.semantic,
-            channels=tuple(
-                ChannelTarget.from_ref(channel) for channel in args.channels
-            ),
-            limit=args.limit,
-            sort=args.sort,
-            min_views=args.min_views,
-            min_duration=args.min_duration,
-            max_duration=args.max_duration,
-            uploaded_after=args.uploaded_after,
-            uploaded_within_days=args.uploaded_within_days,
-            include_channel=tuple(args.include_channel),
-            exclude_channel=tuple(args.exclude_channel),
-            include_title=tuple(args.include_title),
-            exclude_title=tuple(args.exclude_title),
-        )
+    return search_videos(search_request(args))
+
+
+def search_request(args: argparse.Namespace) -> SearchRequest:
+    return SearchRequest(
+        queries=tuple(query for query in args.queries if query),
+        mode="native" if args.semantic is None else "semantic",
+        return_type=args.semantic,
+        channels=tuple(ChannelTarget.from_ref(channel) for channel in args.channels),
+        limit=args.limit,
+        sort=args.sort,
+        min_views=args.min_views,
+        min_duration=args.min_duration,
+        max_duration=args.max_duration,
+        uploaded_after=args.uploaded_after,
+        uploaded_within_days=args.uploaded_within_days,
+        include_channel=tuple(args.include_channel),
+        exclude_channel=tuple(args.exclude_channel),
+        include_title=tuple(args.include_title),
+        exclude_title=tuple(args.exclude_title),
     )

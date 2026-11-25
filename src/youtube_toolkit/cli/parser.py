@@ -47,10 +47,11 @@ def normalize_arg_string(value: str) -> str:
 
 def build_parser() -> argparse.ArgumentParser:
     parser = YoutubeArgumentParser(
-        prog="youtube", description="Transcript-first YouTube toolkit."
+        prog="youtube",
+        description="Transcript-first YouTube toolkit. Run without a command in a terminal to choose one in an interactive form.",
     )
     subparsers = parser.add_subparsers(
-        dest="command", required=True, parser_class=YoutubeArgumentParser
+        dest="command", parser_class=YoutubeArgumentParser
     )
     _add_video_command(subparsers)
     _add_search_command(subparsers)
@@ -217,6 +218,7 @@ def _add_video_command(subparsers: argparse._SubParsersAction) -> None:
     video_parser.add_argument(
         "--fresh",
         action="store_true",
+        default=None,
         help="Make every part of this call afresh instead of reusing what an earlier run saved: fetch the transcript again, rewrite and summarize it again, pick screenshots again, and download again; requires --transcript, --summary, --vision, or --download",
     )
     video_parser.set_defaults(handler=commands.video)
