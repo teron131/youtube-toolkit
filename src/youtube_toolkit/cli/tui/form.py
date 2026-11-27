@@ -1,6 +1,6 @@
 """Turns a subcommand's argparse options into form rows and back into the arguments that subcommand parses, so the form follows every change to the parser.
 
-An option that needs a part sits under it, disabled until the part is on, with the relationships taken from a map like the video command's `PART_OPTIONS`; an option shared by several parts follows the last of them under a caption naming them all.
+An option that needs a part sits under it, disabled until the part is on, or on with one of the values the option applies to, with the relationships taken from maps like the video command's `PART_OPTIONS` and `DOWNLOAD_KIND_OPTIONS`; an option shared by several parts follows the last of them under a caption naming them all.
 """
 
 from __future__ import annotations
@@ -20,6 +20,7 @@ from textual.widgets import Button, Checkbox, Input, Label, Select, Static
 from ..commands import any_of
 
 type PartOptions = dict[tuple[str, ...], tuple[str, ...]]
+type PartValues = dict[str, tuple[str, ...]]
 FieldKind = Literal["switch", "negated_switch", "switch_value", "value", "list"]
 ACRONYMS = frozenset({"llm", "stt", "url"})
 # The default a help text states in parentheses, when it is a short value: "Rows (1-6; default: 3)" → "3"; longer defaults are sentences that only the help panel has room for.
@@ -28,10 +29,11 @@ HELP_DEFAULT = re.compile(r"default: ([^;)]{1,10})\)")
 
 @dataclass(frozen=True, slots=True)
 class Field:
-    """`parents` are the parts of which at least one must be on for the option to apply; none for a part or a free option."""
+    """`parents` are the parts of which at least one must be on for the option to apply, none for a part or a free option; `values` are the parent's values it applies to, none for any."""
 
     action: argparse.Action
     parents: tuple[str, ...]
+    values: tuple[str, ...]
     label: str
 
     @property
@@ -77,7 +79,9 @@ class Field:
 
 
 def command_fields(
-    parser: argparse.ArgumentParser, part_options: PartOptions
+    parser: argparse.ArgumentParser,
+    part_options: PartOptions,
+    part_values: PartValues,
 ) -> list[Field]:
     """Fields in parser order, except that an option whose parts are not all placed yet waits until the last of them is."""
     parents_of = {
@@ -90,7 +94,12 @@ def command_fields(
     for action in parser._actions:
         if action.default == argparse.SUPPRESS:
             continue
-        field = Field(action, parents_of.get(action.dest, ()), _label(action))
+        field = Field(
+            action,
+            parents_of.get(action.dest, ()),
+            part_values.get(action.dest, ()),
+            _label(action),
+        )
         placed.add(action.dest)
         (fields if placed.issuperset(field.parents) else waiting).append(field)
         ready = [item for item in waiting if placed.issuperset(item.parents)]
@@ -158,23 +167,24 @@ class FieldRow(Horizontal):
             case "switch_value":
                 if not (flag and self.is_on):
                     return []
-                value = self._value()
+                value = self.value()
                 return (
                     [flag] if value in ("", self.field.action.const) else [flag, value]
                 )
             case "value":
-                value = self._value()
+                value = self.value()
                 if not value:
                     return []
                 return [value] if flag is None else [flag, value]
             case "list":
-                items = [item.strip() for item in self._value().split(",")]
+                items = [item.strip() for item in self.value().split(",")]
                 items = [item for item in items if item]
                 if not items:
                     return []
                 return items if flag is None else [flag, *items]
 
-    def _value(self) -> str:
+    def value(self) -> str:
+        """What is typed or chosen, whether or not the row is enabled; empty for a switch."""
         match self.entry:
             case Input() as widget:
                 return widget.value.strip()
@@ -185,11 +195,17 @@ class FieldRow(Horizontal):
 
 
 class CommandForm(VerticalScroll, inherit_bindings=False):
-    """One subcommand's options as rows, ending in a Run button; up and down move between rows rather than scroll, and focus scrolls the focused row into view."""
+    """One subcommand's options as rows, ending in a Run button; up and down move between rows rather than scroll, and focus scrolls the focused row into view.
 
+    Left and right switch commands, except in a text field, whose own bindings keep them for the cursor.
+    """
+
+    can_focus = False
     BINDINGS: ClassVar[list[BindingType]] = [
         Binding("up", "app.focus_previous", "Move", show=False),
         Binding("down", "app.focus_next", "Move", key_display="↑↓"),
+        Binding("left", "screen.switch_command(-1)", "Command", show=False),
+        Binding("right", "screen.switch_command(1)", "Command", key_display="←→"),
     ]
 
     class Changed(Message):
@@ -203,11 +219,15 @@ class CommandForm(VerticalScroll, inherit_bindings=False):
             self.field = field
 
     def __init__(
-        self, command: str, parser: argparse.ArgumentParser, part_options: PartOptions
+        self,
+        command: str,
+        parser: argparse.ArgumentParser,
+        part_options: PartOptions,
+        part_values: PartValues,
     ) -> None:
         super().__init__(classes="form")
         self.command = command
-        self.fields = command_fields(parser, part_options)
+        self.fields = command_fields(parser, part_options, part_values)
 
     def compose(self) -> ComposeResult:
         labels = {field.action.dest: field.label for field in self.fields}
@@ -260,10 +280,12 @@ class CommandForm(VerticalScroll, inherit_bindings=False):
 
     def _sync(self) -> None:
         rows = list(self.query(FieldRow))
-        on = {row.field.action.dest for row in rows if row.is_on}
+        on = {row.field.action.dest: row.value() for row in rows if row.is_on}
         for row in rows:
-            row.disabled = bool(row.field.parents) and not on.intersection(
-                row.field.parents
+            field = row.field
+            row.disabled = bool(field.parents) and not any(
+                part in on and (not field.values or on[part] in field.values)
+                for part in field.parents
             )
             row.sync()
         self.post_message(self.Changed())

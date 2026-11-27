@@ -18,10 +18,19 @@ from textual.binding import Binding, BindingType
 from textual.containers import Horizontal
 from textual.screen import Screen
 from textual.theme import Theme
-from textual.widgets import Button, Footer, Static, TabbedContent, TabPane
+from textual.widgets import Button, Footer, Static, Tab, TabbedContent, TabPane, Tabs
+
+# Textual keeps the tab bar's underline private, with no public way to move it.
+from textual.widgets._tabs import Underline
 
 from ...search import resolve_request
-from ..commands import PART_OPTIONS, any_of, check_video_options, search_request
+from ..commands import (
+    DOWNLOAD_KIND_OPTIONS,
+    PART_OPTIONS,
+    any_of,
+    check_video_options,
+    search_request,
+)
 from ..parser import build_parser
 from .form import CommandForm, Field
 from .run import YOUTUBE, RunScreen
@@ -69,7 +78,15 @@ class ToolkitApp(App[None]):
     #heading { height: auto; padding: 0 1; background: $panel; color: $primary; }
     #log { height: 1fr; padding: 0 1; }
     #status { height: 1; padding: 0 1; color: $accent; }
-    #results { height: auto; max-height: 50%; border-top: hkey $panel; }
+    RunScreen.-done #log { height: 7; }
+    OutputView { height: 1fr; border-top: hkey $panel; }
+    #outputs { width: 2fr; border: none; }
+    #preview { width: 3fr; padding: 0 1; border-left: vkey $panel; }
+    #link { width: 100%; height: auto; background: transparent; color: $secondary; text-style: underline; text-align: left; content-align: left middle; }
+    #facts { color: $text-muted; }
+    #actions { height: 1; margin: 0 0 1 0; }
+    #actions Button { margin-right: 1; }
+    #body Image { width: auto; height: auto; }
     MarkdownViewer > MarkdownTableOfContents { width: 32; }
     """
     BINDINGS: ClassVar[list[BindingType]] = [
@@ -84,6 +101,8 @@ class ToolkitApp(App[None]):
     def on_mount(self) -> None:
         self.register_theme(THEME)
         self.theme = THEME.name
+        # Animations only lag behind the keys, such as the form gliding to an option focused off screen.
+        self.animation_level = "none"
 
 
 class CommandsScreen(Screen[None]):
@@ -107,8 +126,12 @@ class CommandsScreen(Screen[None]):
             with TabbedContent():
                 for command, parser in self.parsers.items():
                     with TabPane(command, id=command):
-                        yield CommandForm(
-                            command, parser, PART_OPTIONS if command == "video" else {}
+                        yield (
+                            CommandForm(
+                                command, parser, PART_OPTIONS, DOWNLOAD_KIND_OPTIONS
+                            )
+                            if command == "video"
+                            else CommandForm(command, parser, {}, {})
                         )
             yield Static(id="help")
         yield Static(id="preview")
@@ -116,6 +139,7 @@ class CommandsScreen(Screen[None]):
 
     def on_mount(self) -> None:
         self.query_one("#video Input").focus()
+        self.watch(self.query_one(Tabs), "active", self._place_underline, init=False)
 
     def action_run(self) -> None:
         form = self._active_form()
@@ -130,6 +154,22 @@ class CommandsScreen(Screen[None]):
                 input("\nPress Enter to return to youtube.")
         else:
             self.app.push_screen(RunScreen(form.command, arguments), self._take_video)
+
+    def action_switch_command(self, step: int) -> None:
+        """Leaves focus on the tab bar, where further left and right keep switching and down enters the form; a form's first field may be text, which would keep them for its cursor."""
+        tabs = self.query_one(TabbedContent)
+        commands = list(self.parsers)
+        tabs.active = commands[(commands.index(tabs.active) + step) % len(commands)]
+        tabs.query_one(Tabs).focus()
+
+    def _place_underline(self) -> None:
+        """Textual moves the bar under the active tab only after the next repaint, which shows it under the old tab for a frame; placing it as the tab changes paints both at once."""
+        tabs = self.query_one(Tabs)
+        tab = tabs.query_one("Tab.-active", Tab)
+        underline = tabs.query_one(Underline)
+        underline.highlight_start, underline.highlight_end = tab.virtual_region.shrink(
+            tab.styles.gutter
+        ).column_span
 
     @on(Button.Pressed, ".run")
     def _run_pressed(self) -> None:
@@ -182,6 +222,8 @@ def _help(field: Field | None) -> Text:
     text.append(field.usage(), style=f"bold {THEME.primary}")
     if field.parents:
         needs = any_of([f"--{part}" for part in field.parents])
+        if field.values:
+            needs = f"{needs} {any_of(list(field.values))}"
         text.append(f"\nneeds {needs}", style=THEME.secondary)
     text.append(f"\n\n{field.help()}")
     return text

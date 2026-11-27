@@ -70,6 +70,11 @@ PART_OPTIONS = {
     ("comments",): ("comment_limit",),
     ("transcript", "summary", "vision", "download"): ("fresh",),
 }
+# Download options that apply only to some kinds of download.
+DOWNLOAD_KIND_OPTIONS = {
+    "quality": ("video", "frames", "keyframes"),
+    "at": ("frames",),
+}
 
 
 def check_video_options(args: argparse.Namespace) -> None:
@@ -81,10 +86,11 @@ def check_video_options(args: argparse.Namespace) -> None:
             if getattr(args, option) is not None:
                 flags = any_of([f"--{part}" for part in parts])
                 raise ValueError(f"--{option.replace('_', '-')} requires {flags}")
-    if args.download == "audio" and args.quality is not None:
-        raise ValueError("--quality applies only to video and frame downloads")
-    if args.at is not None and args.download != "frames":
-        raise ValueError("--at applies only to --download frames")
+    for option, kinds in DOWNLOAD_KIND_OPTIONS.items():
+        if getattr(args, option) is not None and args.download not in kinds:
+            raise ValueError(
+                f"--{option} applies only to --download {any_of(list(kinds))}"
+            )
     if args.at is not None and (args.start is not None or args.end is not None):
         raise ValueError("--at gives its own times, so it cannot take --start or --end")
     for time in [args.start, args.end, *(args.at or [])]:

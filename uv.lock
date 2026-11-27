@@ -253,6 +253,19 @@ wheels = [
 ]
 
 [[package]]
+name = "copykitten"
+version = "2.1.0"
+source = { registry = "https://pypi.org/simple" }
+sdist = { url = "https://files.pythonhosted.org/packages/f6/30/42e13b353e3f989da8b9e2a8232cc03e77e00897282b8b6cbfa171c6a2f8/copykitten-2.1.0.tar.gz", hash = "sha256:7cb4c8f86f175d8ea91cac283a4c2ca507b5631d799209e2d1ba4fa35f9e9578", size = 21234, upload-time = "2026-10-15T21:06:30.234Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/35/73/fa2aa87b962b75d65924c5e0392d897aefa446597c3b6dc70158177a681f/copykitten-2.1.0-cp38-abi3-macosx_10_12_x86_64.whl", hash = "sha256:e13809dc131c388944058f5e6093bcd9d01ed50d804e2b93449c065dc82c656a", size = 400964, upload-time = "2026-10-15T21:06:23.237Z" },
+    { url = "https://files.pythonhosted.org/packages/8a/8e/355f7d0d70d71da0c2ae0176939916cff889808b39a34aea530e71950e6e/copykitten-2.1.0-cp38-abi3-macosx_11_0_arm64.whl", hash = "sha256:a5c6aeb63274c3a60eed978d72c9e6ba2ff9099b92f86a964edf81f44abfb877", size = 388340, upload-time = "2026-10-15T21:06:24.771Z" },
+    { url = "https://files.pythonhosted.org/packages/e4/b8/bbe24c0f73dd8727afee1497b2e04a1bd5aeda56315153a85ae6032f19ac/copykitten-2.1.0-cp38-abi3-manylinux_2_17_aarch64.manylinux2014_aarch64.whl", hash = "sha256:a81fe3239354c52338af05d58ff2651e24efa1bcc14ed92e683a465a45c7ced1", size = 485707, upload-time = "2026-10-15T21:06:26.383Z" },
+    { url = "https://files.pythonhosted.org/packages/98/cf/8119fc85b0a03909eb0b265deeb2351893ef1ef7326e7ee55b1e2d6d1242/copykitten-2.1.0-cp38-abi3-manylinux_2_17_x86_64.manylinux2014_x86_64.whl", hash = "sha256:e1030c84a72dd4453b4c793e3f5ad86983e06754f4b1549ac65c5e006373200d", size = 523991, upload-time = "2026-10-15T21:06:27.729Z" },
+    { url = "https://files.pythonhosted.org/packages/80/ea/00378998fa1254054a2a8efc7055cf981c5086fe78b9882a9d94018bdfd8/copykitten-2.1.0-cp38-abi3-win_amd64.whl", hash = "sha256:05563cfdb7bbc95c57cd77a859cb81fa737562022862699ee26fff25acfa78df", size = 290222, upload-time = "2026-10-15T21:06:29.047Z" },
+]
+
+[[package]]
 name = "cryptography"
 version = "50.0.2"
 source = { registry = "https://pypi.org/simple" }
@@ -2282,6 +2295,24 @@ wheels = [
 ]
 
 [[package]]
+name = "textual-image"
+version = "0.14.4"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [
+    { name = "pillow" },
+    { name = "rich" },
+]
+sdist = { url = "https://files.pythonhosted.org/packages/f9/78/ce1683a3a9c5afd9bb9440adf518ec67d1e3e71d6c1c8ead4e9f84a5aeea/textual_image-0.14.4.tar.gz", hash = "sha256:b410e6a3af16b0d6a125ea18a57105a1f1dbde48420355c0e2e3b9a06f6cc575", size = 181969, upload-time = "2026-11-12T19:50:29.446Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/74/48/517cf9b8414351105d4b1212cc2279b189bee1d87ab9e823cf53f18ab5ac/textual_image-0.14.4-py3-none-any.whl", hash = "sha256:d5e1c5f55a67c2b800042da73a8303eb1977f59e6f7526adc65021395b879d78", size = 184246, upload-time = "2026-11-12T19:50:27.873Z" },
+]
+
+[package.optional-dependencies]
+textual = [
+    { name = "textual" },
+]
+
+[[package]]
 name = "threadpoolctl"
 version = "3.7.0"
 source = { registry = "https://pypi.org/simple" }
@@ -2725,9 +2756,10 @@ wheels = [
 
 [[package]]
 name = "youtube-toolkit"
-version = "0.38.0"
+version = "0.38.1"
 source = { editable = "." }
 dependencies = [
+    { name = "copykitten" },
     { name = "filelock" },
     { name = "google-genai" },
     { name = "langgraph" },
@@ -2755,6 +2787,7 @@ vision = [
     { name = "numpy" },
     { name = "opencv-python" },
     { name = "pillow" },
+    { name = "textual-image", extra = ["textual"] },
     { name = "typesafe-sdk" },
     { name = "yake" },
 ]
@@ -2767,6 +2800,7 @@ dev = [
 
 [package.metadata]
 requires-dist = [
+    { name = "copykitten", specifier = ">=2.1.0" },
     { name = "filelock", specifier = ">=4.1.0" },
     { name = "google-genai", specifier = ">=3.0.0" },
     { name = "langgraph", specifier = ">=1.2.20" },
@@ -2780,6 +2814,7 @@ requires-dist = [
     { name = "python-dotenv", specifier = ">=1.2.4" },
     { name = "sentence-transformers", marker = "extra == 'embeddings'", specifier = ">=6.2.0" },
     { name = "textual", specifier = ">=8.2.8" },
+    { name = "textual-image", extras = ["textual"], marker = "extra == 'vision'", specifier = ">=0.14.4" },
     { name = "torch", marker = "extra == 'embeddings'", specifier = ">=2.14.1" },
     { name = "torch", marker = "extra == 'stt'", specifier = ">=2.14.1" },
     { name = "torchvision", marker = "extra == 'embeddings'", specifier = ">=0.29.2" },

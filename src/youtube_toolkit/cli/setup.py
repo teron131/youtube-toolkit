@@ -72,18 +72,19 @@ def _setup_embeddings(settings: dict[str, str]) -> None:
         file=sys.stderr,
     )
     _prompt(settings, "EMBEDDING_API_KEY", secret=True)
-    _prompt(settings, "EMBEDDING_BASE_URL", DEFAULT_EMBEDDING_BASE_URL)
-    _prompt(settings, "EMBEDDING_MODEL", DEFAULT_EMBEDDING_MODEL)
-    _prompt(settings, "EMBEDDING_DIMENSIONS", str(DEFAULT_EMBEDDING_DIMENSIONS))
-    _prompt(settings, "EMBEDDING_CONCURRENCY", str(DEFAULT_EMBEDDING_CONCURRENCY))
+    if _is_set(settings, "EMBEDDING_API_KEY"):
+        _prompt(settings, "EMBEDDING_BASE_URL", DEFAULT_EMBEDDING_BASE_URL)
+        _prompt(settings, "EMBEDDING_MODEL", DEFAULT_EMBEDDING_MODEL)
+        _prompt(settings, "EMBEDDING_DIMENSIONS", str(DEFAULT_EMBEDDING_DIMENSIONS))
+        _prompt(settings, "EMBEDDING_CONCURRENCY", str(DEFAULT_EMBEDDING_CONCURRENCY))
+        config.check_http_url(
+            "EMBEDDING_BASE_URL",
+            settings.get("EMBEDDING_BASE_URL", DEFAULT_EMBEDDING_BASE_URL),
+        )
+        for name in ("EMBEDDING_DIMENSIONS", "EMBEDDING_CONCURRENCY"):
+            if (value := settings.get(name)) is not None:
+                config.parse_positive_int(name, value)
     _prompt(settings, "EMBEDDING_LOCAL_MODEL", DEFAULT_LOCAL_EMBEDDING_MODEL)
-    config.check_http_url(
-        "EMBEDDING_BASE_URL",
-        settings.get("EMBEDDING_BASE_URL", DEFAULT_EMBEDDING_BASE_URL),
-    )
-    for name in ("EMBEDDING_DIMENSIONS", "EMBEDDING_CONCURRENCY"):
-        if (value := settings.get(name)) is not None:
-            config.parse_positive_int(name, value)
 
 
 def _setup_decisions(settings: dict[str, str]) -> None:
@@ -92,6 +93,8 @@ def _setup_decisions(settings: dict[str, str]) -> None:
         file=sys.stderr,
     )
     _prompt(settings, "DECISION_API_KEY", secret=True)
+    if not _is_set(settings, "DECISION_API_KEY"):
+        return
     _prompt(settings, "DECISION_BASE_URL", DEFAULT_DECISION_BASE_URL)
     _prompt(settings, "DECISION_MODEL", DEFAULT_DECISION_MODEL)
     config.check_http_url(
@@ -119,11 +122,18 @@ def _setup_llm(settings: dict[str, str]) -> None:
         file=sys.stderr,
     )
     _prompt(settings, "LLM_API_KEY", secret=True)
+    if not _is_set(settings, "LLM_API_KEY"):
+        return
     _prompt(settings, "LLM_BASE_URL", DEFAULT_LLM_BASE_URL)
     _prompt(settings, "LLM_MODEL", DEFAULT_LLM_MODEL)
     config.check_http_url(
         "LLM_BASE_URL", settings.get("LLM_BASE_URL", DEFAULT_LLM_BASE_URL)
     )
+
+
+def _is_set(settings: dict[str, str], name: str) -> bool:
+    """An API's other settings apply only once its key is saved or in the environment, so setup skips them otherwise and leaves any saved ones as they are."""
+    return bool(settings.get(name) or config.environment_overrides([name]))
 
 
 def _prompt(

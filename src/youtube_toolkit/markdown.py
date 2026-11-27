@@ -60,7 +60,8 @@ def summary_markdown(metadata: VideoMetadata, summary: str, *, model: str) -> st
 
 
 def _page(metadata: VideoMetadata, fields: list[tuple[str, str]], body: str) -> str:
-    header = "\n".join(f"- {name}: {value}" for name, value in fields)
+    # Two trailing spaces are Markdown's line break, so the facts render one per line without being a list.
+    header = "  \n".join(f"{name}: {value}" for name, value in fields)
     return f"# {metadata.title or metadata.video_id}\n\n{header}\n\n{body}\n"
 
 

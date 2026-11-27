@@ -379,12 +379,12 @@ def test_video_transcript_saves_a_reading_copy_and_reuses_the_fetch(
     )
     header = (
         "# What is DARKMATTER ?\n\n"
-        "- Author: Example Channel\n"
-        "- Channel: @example\n"
-        "- Published: 2026-07-16\n"
-        "- Duration: 01:23:45\n"
-        "- URL: https://www.youtube.com/watch?v=JpSHyEIZ_bo\n"
-        "- Transcript source: manual captions\n"
+        "Author: Example Channel  \n"
+        "Channel: @example  \n"
+        "Published: 2026-07-16  \n"
+        "Duration: 01:23:45  \n"
+        "URL: https://www.youtube.com/watch?v=JpSHyEIZ_bo  \n"
+        "Transcript source: manual captions\n"
     )
 
     assert main(["video", "JpSHyEIZ_bo", "--transcript"]) == 0
@@ -439,8 +439,8 @@ def test_video_transcript_saves_a_reading_copy_and_reuses_the_fetch(
 
     monkeypatch.setattr(commands, "rewrite_transcript", rewrite_transcript)
     for flags, name, line in [
-        (["--translate", "zh-TW"], "zh-TW", "- Translation: zh-TW by example/model"),
-        (["--refine"], "en_refined", "- Refined by: example/model"),
+        (["--translate", "zh-TW"], "zh-TW", "Translation: zh-TW by example/model"),
+        (["--refine"], "en_refined", "Refined by: example/model"),
     ]:
         assert main(["video", "JpSHyEIZ_bo", "--transcript", *flags]) == 0
         rewritten = Path(json.loads(capsys.readouterr().out)["transcript"]["path"])
@@ -476,7 +476,7 @@ def test_a_speech_to_text_transcript_names_the_model_that_transcribed_it(
     path = Path(json.loads(capsys.readouterr().out)["transcript"]["path"])
     assert path == tmp_path / "original_always-abc.md"
     assert (
-        "- Transcript source: speech-to-text\n- Transcribed by: grok-voice-transcribe-2.0\n"
+        "Transcript source: speech-to-text  \nTranscribed by: grok-voice-transcribe-2.0\n"
         in path.read_text(encoding="utf-8")
     )
 
@@ -650,7 +650,10 @@ def test_video_summary_alone_gives_only_the_summary(
         (["--transcript", "--max-frames", "5"], "--max-frames requires --vision"),
         (["--no-auto-clean"], "--auto-clean requires --vision"),
         (["--quality", "720p"], "--quality requires --download"),
-        (["--download", "audio", "--quality", "720p"], "only to video and frame"),
+        (
+            ["--download", "audio", "--quality", "720p"],
+            "--quality applies only to --download video, frames, or keyframes",
+        ),
         (["--start", "1:00"], "--start requires --download or --vision"),
         (["--at", "1:00"], "--at requires --download"),
         (["--download", "keyframes", "--at", "1:00"], "only to --download frames"),
@@ -1391,6 +1394,33 @@ def test_setup_decisions_saves_the_key_base_url_and_model(monkeypatch) -> None:
         "DECISION_BASE_URL": "https://openrouter.ai/api",
         "DECISION_MODEL": "example/decider",
     }
+
+
+def test_setup_skips_an_apis_settings_while_its_key_is_unset(
+    monkeypatch, capsys
+) -> None:
+    for name in ("EMBEDDING_API_KEY", "DECISION_API_KEY", "LLM_API_KEY"):
+        monkeypatch.delenv(name, raising=False)
+    config.save_config({"DECISION_MODEL": "kept/decider"})
+    monkeypatch.setattr(setup.sys.stdin, "isatty", lambda: True)
+    monkeypatch.setattr("builtins.input", lambda: "")
+    monkeypatch.setattr(setup.getpass, "getpass", lambda *_args, **_kwargs: "")
+
+    assert main(["setup", "--embeddings", "--decisions", "--llm"]) == 0
+    prompts = capsys.readouterr().err
+    assert "EMBEDDING_LOCAL_MODEL [" in prompts
+    for skipped in (
+        "EMBEDDING_BASE_URL",
+        "EMBEDDING_MODEL",
+        "EMBEDDING_DIMENSIONS",
+        "EMBEDDING_CONCURRENCY",
+        "DECISION_BASE_URL",
+        "DECISION_MODEL",
+        "LLM_BASE_URL",
+        "LLM_MODEL",
+    ):
+        assert f"{skipped} [" not in prompts
+    assert config.read_config() == {"DECISION_MODEL": "kept/decider"}
 
 
 def test_setup_keeps_or_removes_saved_values_without_changing_other_settings(
