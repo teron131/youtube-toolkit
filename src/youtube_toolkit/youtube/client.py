@@ -25,6 +25,8 @@ SEARCH_SORT_PARAMS = {
 STT_AUDIO_FORMAT_SELECTOR = "bestaudio[ext=m4a]/bestaudio[ext=mp4]/bestaudio[ext=aac]"
 # YouTube's sound comes at about 128 kbps AAC and its only other level is about 50 kbps, so the m4a stream is always the best that plays everywhere; plain bestaudio would take the Opus stream instead.
 DOWNLOAD_AUDIO_FORMAT = "bestaudio[ext=m4a]"
+# Video streams rank SDR first, since HDR footage looks washed out beside SDR in an edit unless it is tone-mapped, then by height and frame rate, then VP9 over other codecs, then by bits per second. VP9 runs smaller than H.264 for about the same picture and decodes faster than AV1; a size with no VP9, such as some 8K streams, falls to the next codec.
+VIDEO_FORMAT_SORT = "+hdr,res,fps,vcodec:vp9,vbr"
 # ffmpeg cuts a range from one open-ended request, which YouTube throttles to about playback speed, so it asks in bounded requests of the size yt-dlp's own YouTube downloads use.
 RANGE_REQUEST_BYTES = 10 * 1024 * 1024
 # yt-dlp writes `SECTION_START PATH` for each clip it saves: `75 /DIR/75.mp4`.
@@ -201,8 +203,11 @@ class YtDlpClient:
             *YTDLP_COMMAND,
             "--quiet",
             "--no-warnings",
-            "--format",
-            DOWNLOAD_AUDIO_FORMAT if height is None else _download_video_format(height),
+            *(
+                ["--format", DOWNLOAD_AUDIO_FORMAT]
+                if height is None
+                else _video_format_arguments(height, sound=True)
+            ),
             "--output",
             _literal_template(path),
             *_range_arguments([] if section is None else [section]),
@@ -243,8 +248,7 @@ class YtDlpClient:
             "--no-warnings",
             "--concurrent-fragments",
             "1",
-            "--format",
-            _silent_video_format(height),
+            *_video_format_arguments(height, sound=False),
             "--output",
             _literal_template(path),
             *_range_arguments([] if section is None else [section]),
@@ -283,8 +287,7 @@ class YtDlpClient:
                 *YTDLP_COMMAND,
                 "--quiet",
                 "--no-warnings",
-                "--format",
-                _silent_video_format(height),
+                *_video_format_arguments(height, sound=False),
                 "--output",
                 str(Path(_literal_template(directory)) / "%(section_start)s.%(ext)s"),
                 "--print-to-file",
@@ -360,17 +363,14 @@ def _download(
     )
 
 
-def _download_video_format(height: int) -> str:
-    """H.264 video, which every player and editor opens, else any mp4 video, joined with the m4a sound; else YouTube's own mp4 with sound."""
-    return (
-        f"bestvideo[height<={height}][vcodec^=avc1]+{DOWNLOAD_AUDIO_FORMAT}"
-        f"/bestvideo[height<={height}][ext=mp4]+{DOWNLOAD_AUDIO_FORMAT}"
-        f"/best[height<={height}][ext=mp4]"
-    )
-
-
-def _silent_video_format(height: int) -> str:
-    return f"bestvideo[height<={height}][ext=mp4]/bestvideo[height<={height}]"
+def _video_format_arguments(height: int, *, sound: bool) -> list[str]:
+    """HLS copies of YouTube's encodes report peak rather than average bitrates, which would win the ranking, so they serve only a video with nothing else; YouTube's own mp4 with sound is the last resort for a download with sound."""
+    joined = f"+{DOWNLOAD_AUDIO_FORMAT}" if sound else ""
+    video = f"bestvideo[height<={height}]"
+    selectors = [f"{video}[protocol=https]{joined}", f"{video}{joined}"]
+    if sound:
+        selectors.append(f"best[height<={height}][ext=mp4]")
+    return ["--format", "/".join(selectors), "--format-sort", VIDEO_FORMAT_SORT]
 
 
 def _literal_template(path: Path) -> str:

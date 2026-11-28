@@ -175,7 +175,7 @@ def _add_video_command(subparsers: argparse._SubParsersAction) -> None:
     download.add_argument(
         "--quality",
         choices=list(DOWNLOAD_SIZES),
-        help=f"Largest video resolution, and the size of frames (default: {DEFAULT_DOWNLOAD_QUALITY}); the sound is the same at every level",
+        help=f"Largest video resolution, and the size of frames (default: {DEFAULT_DOWNLOAD_QUALITY}); the video is VP9 where YouTube has it at that size, which QuickTime may not open; the sound is the same at every level",
     )
     download.add_argument(
         "--at",

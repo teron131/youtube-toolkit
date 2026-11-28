@@ -420,8 +420,9 @@ def test_silent_video_download_takes_the_picture_alone_within_a_size_cap(
     command = calls[0]
     assert (
         command[command.index("--format") + 1]
-        == "bestvideo[height<=720][ext=mp4]/bestvideo[height<=720]"
+        == "bestvideo[height<=720][protocol=https]/bestvideo[height<=720]"
     )
+    assert command[command.index("--format-sort") + 1] == "+hdr,res,fps,vcodec:vp9,vbr"
     assert ("--max-filesize" in command) is (section is None)
     assert ("--download-sections" in command) is (section is not None)
     assert "--merge-output-format" not in command

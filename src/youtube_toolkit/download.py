@@ -14,19 +14,24 @@ from .youtube import YtDlpClient
 
 type MediaKind = Literal["video", "audio"]
 type FrameKind = Literal["frames", "keyframes"]
-type DownloadQuality = Literal["360p", "480p", "720p", "1080p"]
+type DownloadQuality = Literal[
+    "360p", "480p", "720p", "1080p", "1440p", "2160p", "4320p"
+]
 
-# YouTube's own 16:9 stream sizes; 4K is left out because its files run to gigabytes for little an agent can use. A frame of another shape is centred in this box between black bars.
+# YouTube's own 16:9 stream sizes. Those above 1080p serve as editing sources rather than for an agent to look at, since they run to several gigabytes an hour. A frame of another shape is centred in this box between black bars.
 DOWNLOAD_SIZES: dict[DownloadQuality, tuple[int, int]] = {
     "360p": (640, 360),
     "480p": (854, 480),
     "720p": (1280, 720),
     "1080p": (1920, 1080),
+    "1440p": (2560, 1440),
+    "2160p": (3840, 2160),
+    "4320p": (7680, 4320),
 }
 DEFAULT_DOWNLOAD_QUALITY: DownloadQuality = "1080p"
 # A clip opens on the first frame at or after its start, and one second holds a frame at any frame rate.
 FRAME_CLIP_SECONDS = 1
-# A download counts as stuck after twice its span's playing time, and never sooner than vision's ten minutes: at the rate vision's download is sized for, a two-hour 720p video in ten minutes, even 1080p with sound arrives in well under half its playing time.
+# A download counts as stuck after twice its span's playing time, and never sooner than vision's ten minutes: at the rate vision's download is sized for, a two-hour 720p video in ten minutes, even 1080p with sound arrives in well under half its playing time. A 4K stream, at about 24 Mbps, needs a connection of at least half that rate to finish in time.
 MIN_DOWNLOAD_TIMEOUT_SECONDS = 10 * 60
 
 
