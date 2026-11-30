@@ -282,6 +282,10 @@ def test_comment_search_returns_matches_and_records_the_whole_sample(
         lambda self, _ref, *, limit: {
             "id": "JpSHyEIZ_bo",
             "title": "TITLE",
+            "uploader": "NAME",
+            "uploader_id": "@HANDLE",
+            "upload_date": "20260102",
+            "duration": 65,
             "comments": [
                 {"id": "a", "text": "Great agents demo", "like_count": 1},
                 {"id": "b", "text": "First", "like_count": 9},
@@ -295,6 +299,11 @@ def test_comment_search_returns_matches_and_records_the_whole_sample(
     assert result == {
         "title": "TITLE",
         "url": "https://www.youtube.com/watch?v=JpSHyEIZ_bo",
+        "channel": "NAME",
+        "channel_id": None,
+        "channel_handle": "@HANDLE",
+        "upload_date": "2026-01-02",
+        "duration_seconds": 65.0,
         "query": " Agents ",
         "sampled": 3,
         "comments": [

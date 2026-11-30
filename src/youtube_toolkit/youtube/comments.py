@@ -9,6 +9,7 @@ from typing import Any
 from ..artifacts import write_record
 from ..execution import step
 from ..identity import VideoRef, normalize_youtube_url, require_video_id
+from ..schemas import VideoMetadata
 from .client import YtDlpClient
 
 DEFAULT_COMMENT_LIMIT = 100
@@ -35,6 +36,7 @@ def search_comments(
         "comments": _project(comments),
     }
     write_record("comments", require_video_id(video_ref), None, document)
+    video = VideoMetadata.from_yt_dlp(payload)
     needle = query.strip().casefold()
     matches = [
         comment
@@ -44,6 +46,11 @@ def search_comments(
     return {
         "title": document["title"],
         "url": document["url"],
+        "channel": video.channel,
+        "channel_id": video.channel_id,
+        "channel_handle": video.channel_handle,
+        "upload_date": video.upload_date,
+        "duration_seconds": video.duration_seconds,
         "query": query,
         "sampled": len(comments),
         "comments": _project(_interleave(matches)),

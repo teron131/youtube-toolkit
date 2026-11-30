@@ -30,6 +30,7 @@ ROOT_NAME = ".youtube-toolkit"
 # The title in a video's folder name is cut to this many characters so paths stay short; even in a four-byte script that and the ID stay under Linux's 255-byte name limit.
 FOLDER_TITLE_LENGTH = 60
 KEY_HASH_LENGTH = 12
+VIDEO_ID_LENGTH = 11
 # A run killed before its cleanup, as by a timeout's SIGTERM, leaves its folder in tmp; no command runs this long, so older folders are such leftovers.
 STALE_TEMPORARY_SECONDS = 24 * 60 * 60
 REPEATED_UNDERSCORES = re.compile(r"_+")
@@ -95,6 +96,19 @@ def video_directory(video_id: str, title: str | None) -> Path:
     directory = videos / (f"{label}_{video_id}" if label else video_id)
     directory.mkdir(exist_ok=True)
     return directory
+
+
+def saved_video_directories() -> list[Path]:
+    """Makes no folder, unlike `video_directory`."""
+    videos = artifact_root() / "videos"
+    if not videos.is_dir():
+        return []
+    return [path for path in videos.iterdir() if path.is_dir()]
+
+
+def directory_video_id(directory: Path) -> str:
+    """The ID that ends a `video_directory` name, which may itself hold underscores: `TITLE_r_dw-1109Ag` → `r_dw-1109Ag`."""
+    return directory.name[-VIDEO_ID_LENGTH:]
 
 
 def reuse(

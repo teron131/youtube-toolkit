@@ -199,6 +199,11 @@ def test_comments_search_saves_matches_and_records_the_full_sample(
     assert json.loads(path.read_text(encoding="utf-8")) == {
         "title": "Example",
         "url": "https://www.youtube.com/watch?v=JpSHyEIZ_bo",
+        "channel": None,
+        "channel_id": None,
+        "channel_handle": None,
+        "upload_date": None,
+        "duration_seconds": None,
         "query": arguments[0].strip() if arguments else "",
         "sampled": 3,
         "comments": [

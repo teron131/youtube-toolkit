@@ -1,4 +1,4 @@
-"""The full-screen app: one tab per command, its form beside the focused option's help, and below them the command the form adds up to or the first reason it would be refused.
+"""The full-screen app: a tab per command, its form beside the focused option's help, and below them the command the form adds up to or the first reason it would be refused, and a last tab with the videos saved by earlier runs.
 
 Each check is the one the command itself runs before fetching, so the form refuses exactly what the command line would.
 """
@@ -9,7 +9,7 @@ import argparse
 from collections.abc import Callable
 import shlex
 import subprocess
-from typing import ClassVar
+from typing import ClassVar, override
 
 from rich.text import Text
 from textual import on
@@ -18,11 +18,21 @@ from textual.binding import Binding, BindingType
 from textual.containers import Horizontal
 from textual.screen import Screen
 from textual.theme import Theme
-from textual.widgets import Button, Footer, Static, Tab, TabbedContent, TabPane, Tabs
+from textual.widgets import (
+    Button,
+    Footer,
+    OptionList,
+    Static,
+    Tab,
+    TabbedContent,
+    TabPane,
+    Tabs,
+)
 
 # Textual keeps the tab bar's underline private, with no public way to move it.
 from textual.widgets._tabs import Underline
 
+from ...artifacts import artifact_root
 from ...search import resolve_request
 from ..commands import (
     DOWNLOAD_KIND_OPTIONS,
@@ -33,8 +43,10 @@ from ..commands import (
 )
 from ..parser import build_parser
 from .form import CommandForm, Field
+from .library import LibraryList, LibraryScreen
 from .run import YOUTUBE, RunScreen
 
+LIBRARY = "library"
 # Commands that prompt for hidden input run in the plain terminal while the app steps aside.
 TERMINAL_COMMANDS = frozenset({"setup"})
 CHECKS: dict[str, Callable[[argparse.Namespace], object]] = {
@@ -76,16 +88,25 @@ class ToolkitApp(App[None]):
     #help { width: 34; padding: 1 2; border-left: vkey $panel; color: $text-muted; }
     #preview { height: auto; padding: 0 1; background: $panel; }
     #heading { height: auto; padding: 0 1; background: $panel; color: $primary; }
+    FileScreen #heading { text-wrap: nowrap; text-overflow: ellipsis; }
     #log { height: 1fr; padding: 0 1; }
     #status { height: 1; padding: 0 1; color: $accent; }
     RunScreen.-done #log { height: 7; }
     OutputView { height: 1fr; border-top: hkey $panel; }
     #outputs { width: 2fr; border: none; }
     #preview { width: 3fr; padding: 0 1; border-left: vkey $panel; }
-    #link { width: 100%; height: auto; background: transparent; color: $secondary; text-style: underline; text-align: left; content-align: left middle; }
+    #link { width: 100%; height: 1; text-wrap: nowrap; text-overflow: ellipsis; background: transparent; color: $secondary; text-style: underline; text-align: left; content-align: left middle; }
     #facts { color: $text-muted; }
     #actions { height: 1; margin: 0 0 1 0; }
-    #actions Button { margin-right: 1; }
+    #actions Button { min-width: 0; margin-right: 1; }
+    .page { height: auto; padding: 0 2; }
+    CommentList, LibraryList, CommentList:focus, LibraryList:focus { height: 1fr; border: none; background: transparent; }
+    CommentList { padding: 0 2; }
+    LibraryList { padding: 1 1 0 1; }
+    CommentList > .option-list--option-highlighted, LibraryList > .option-list--option-highlighted { background: transparent; }
+    CommentList:focus > .option-list--option-highlighted, LibraryList:focus > .option-list--option-highlighted { background: $primary 30%; color: $foreground; text-style: none; }
+    CommentList > .option-list--option-disabled { color: $foreground; }
+    LibraryList > .option-list--option-disabled { color: $text-muted; }
     #body Image { width: auto; height: auto; }
     MarkdownViewer > MarkdownTableOfContents { width: 32; }
     """
@@ -133,6 +154,8 @@ class CommandsScreen(Screen[None]):
                             if command == "video"
                             else CommandForm(command, parser, {}, {})
                         )
+                with TabPane(LIBRARY, id=LIBRARY):
+                    yield LibraryList()
             yield Static(id="help")
         yield Static(id="preview")
         yield Footer()
@@ -141,8 +164,14 @@ class CommandsScreen(Screen[None]):
         self.query_one("#video Input").focus()
         self.watch(self.query_one(Tabs), "active", self._place_underline, init=False)
 
+    @override
+    def check_action(self, action: str, parameters: tuple[object, ...]) -> bool | None:
+        return action != "run" or self.query_one(TabbedContent).active != LIBRARY
+
     def action_run(self) -> None:
         form = self._active_form()
+        if form is None:
+            return
         arguments = form.arguments()
         problem = self._problem(form.command, arguments)
         if problem is not None:
@@ -158,7 +187,7 @@ class CommandsScreen(Screen[None]):
     def action_switch_command(self, step: int) -> None:
         """Leaves focus on the tab bar, where further left and right keep switching and down enters the form; a form's first field may be text, which would keep them for its cursor."""
         tabs = self.query_one(TabbedContent)
-        commands = list(self.parsers)
+        commands = [*self.parsers, LIBRARY]
         tabs.active = commands[(commands.index(tabs.active) + step) % len(commands)]
         tabs.query_one(Tabs).focus()
 
@@ -179,12 +208,34 @@ class CommandsScreen(Screen[None]):
     @on(TabbedContent.TabActivated)
     def _show_preview(self) -> None:
         form = self._active_form()
+        if form is None:
+            return
         arguments = form.arguments()
         preview = Text(f"$ {shlex.join(['youtube', form.command, *arguments])}")
         problem = self._problem(form.command, arguments)
         if problem is not None:
             preview.append(f"\n{problem}", style=THEME.warning)
         self.query_one("#preview", Static).update(preview)
+
+    @on(TabbedContent.TabActivated)
+    def _show_library(self, event: TabbedContent.TabActivated) -> None:
+        self.refresh_bindings()
+        if event.pane.id == LIBRARY:
+            library = self.query_one(LibraryList)
+            library.load()
+            count = len(library.videos)
+            root = artifact_root()
+            self.query_one("#preview", Static).update(
+                f"{count} {'video' if count == 1 else 'videos'} saved in {root.parent.name}/{root.name}"
+            )
+            self.query_one("#help", Static).update(
+                "What earlier runs in this folder saved, to read and copy again without fetching."
+            )
+
+    @on(OptionList.OptionSelected, "LibraryList")
+    def _open_video(self, event: OptionList.OptionSelected) -> None:
+        video = self.query_one(LibraryList).videos[event.option_index]
+        self.app.push_screen(LibraryScreen(video), self._take_video)
 
     @on(CommandForm.Focused)
     def _show_help(self, event: CommandForm.Focused) -> None:
@@ -196,10 +247,11 @@ class CommandsScreen(Screen[None]):
         self.query_one(TabbedContent).active = "video"
         self.query_one("#video CommandForm", CommandForm).fill_positional(url)
 
-    def _active_form(self) -> CommandForm:
+    def _active_form(self) -> CommandForm | None:
+        """None on the library tab."""
         pane = self.query_one(TabbedContent).active_pane
         assert pane is not None
-        return pane.query_one(CommandForm)
+        return None if pane.id == LIBRARY else pane.query_one(CommandForm)
 
     def _problem(self, command: str, arguments: list[str]) -> str | None:
         try:

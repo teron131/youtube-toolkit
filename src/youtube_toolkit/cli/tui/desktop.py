@@ -8,13 +8,10 @@ from __future__ import annotations
 from pathlib import Path
 import subprocess
 import sys
-from typing import Literal
 
 import copykitten
 
 TEXT_SUFFIXES = frozenset({".md", ".json"})
-
-type Copied = Literal["text", "file"]
 
 
 class ClipboardError(Exception):
@@ -39,16 +36,15 @@ def quick_look(path: Path) -> None:
         open_path(path)
 
 
-def copy(path: Path) -> Copied:
+def copy(path: Path) -> None:
     """Copies a text file's text, or anything else as the file itself, as Finder's Copy does, so an image pastes as an attachment."""
     try:
         if path.suffix in TEXT_SUFFIXES:
             copykitten.copy(path.read_text(encoding="utf-8"))
-            return "text"
-        copykitten.copy_paths(path)
+        else:
+            copykitten.copy_paths(path)
     except copykitten.CopykittenError as error:
         raise ClipboardError(str(error)) from error
-    return "file"
 
 
 def copy_text(text: str) -> None:

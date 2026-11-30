@@ -1,13 +1,14 @@
-"""What a finished run made, listed beside a preview of the highlighted item: Markdown rendered, JSON as a code block, an image as a thumbnail, or a found video's facts.
+"""What a finished run made, or earlier runs saved for one video, listed beside a preview of the highlighted item: Markdown rendered, JSON as a page to read, an image as a thumbnail, or a video's facts.
 
-Every item can be copied or opened in its own app or Quick Look, by key or by the buttons above its preview, under a link that opens its folder in Finder; a found video's link and buttons open it on YouTube instead, and choosing it takes it into the video form.
+Every item can be copied, JSON also as it is, or opened in its own app or Quick Look, by key or by the buttons above its preview, under a link that opens its folder in Finder; a video's link and buttons open it on YouTube instead, and choosing it takes it into the video form.
 """
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, ClassVar
+from typing import Any, ClassVar, override
 
 from textual import on, work
 from textual.app import ComposeResult
@@ -26,6 +27,8 @@ from textual.widgets import (
 )
 
 from . import desktop
+from .comments import CommentList
+from .pages import CommentsPage, JsonPart, read_page
 
 try:
     from textual_image.widget import Image
@@ -42,7 +45,7 @@ PART_COLUMN = 11
 
 @dataclass(frozen=True, slots=True)
 class FileEntry:
-    """`facts` are the few the command reported beside the file, such as its length, shown under the link to its folder."""
+    """`facts` are a few about the file, such as its length or when it was saved, shown under the link to its folder."""
 
     label: str
     path: Path
@@ -53,11 +56,49 @@ class FileEntry:
         """A downloaded folder of frames is its own folder."""
         return self.path if self.path.is_dir() else self.path.parent
 
+    @property
+    def copies(self) -> str:
+        if self.path.is_dir():
+            return "folder"
+        if self.path.suffix in desktop.TEXT_SUFFIXES:
+            return "text"
+        return "image file" if self.path.suffix in IMAGE_SUFFIXES else "file"
+
+    def copy(self) -> None:
+        desktop.copy(self.path)
+
+
+@dataclass(frozen=True, slots=True)
+class JsonEntry(FileEntry):
+    part: JsonPart
+
+    @property
+    @override
+    def copies(self) -> str:
+        match self.part:
+            case "comments":
+                return "video info and all comments"
+            case "metadata":
+                return "all video info"
+            case "vision":
+                return "frame list"
+
+    @override
+    def copy(self) -> None:
+        desktop.copy_text(read_page(self.part, self.path).text)
+
+    def copy_json(self) -> None:
+        desktop.copy(self.path)
+
 
 @dataclass(frozen=True, slots=True)
 class VideoEntry:
     label: str
     url: str
+    copies: ClassVar[str] = "video link"
+
+    def copy(self) -> None:
+        desktop.copy_text(self.url)
 
 
 type Entry = FileEntry | VideoEntry
@@ -66,13 +107,14 @@ type Entry = FileEntry | VideoEntry
 class OutputView(Horizontal):
     BINDINGS: ClassVar[list[BindingType]] = [
         Binding("c", "copy", "Copy"),
+        Binding("j", "copy_json", "Copy JSON"),
         Binding("f", "follow_link", "Finder"),
         Binding("o", "open", "Open"),
         Binding("space", "quick_look", "Quick Look"),
     ]
 
     class Picked(Message):
-        """A found video was chosen for the video form."""
+        """A video was chosen for the video form."""
 
         def __init__(self, url: str) -> None:
             super().__init__()
@@ -90,26 +132,44 @@ class OutputView(Horizontal):
             yield Static(id="facts")
             with Horizontal(id="actions"):
                 yield Button("Copy", id="copy", compact=True)
+                yield Button("Copy JSON", id="copy-json", compact=True)
                 yield Button("Open", id="open", compact=True)
             yield VerticalScroll(id="body")
 
     def on_mount(self) -> None:
-        outputs = self.query_one(OptionList)
+        outputs = self.query_one("#outputs", OptionList)
         outputs.highlighted = 0
         outputs.focus()
 
-    @on(OptionList.OptionHighlighted)
+    @override
+    def check_action(self, action: str, parameters: tuple[object, ...]) -> bool | None:
+        return action != "copy_json" or isinstance(self.current, JsonEntry)
+
+    @on(OptionList.OptionHighlighted, "#outputs")
     def _highlighted(self, event: OptionList.OptionHighlighted) -> None:
         self.current = self.entries[event.option_index]
+        copy = self.query_one("#copy", Button)
+        copy.label = f"Copy {self.current.copies}"
+        # A changed label alone keeps the button as wide as the old one.
+        copy.refresh(layout=True)
+        self.query_one("#copy-json").display = isinstance(self.current, JsonEntry)
+        self.refresh_bindings()
         self._preview()
 
-    @on(OptionList.OptionSelected)
+    @on(OptionList.OptionSelected, "#outputs")
     def _selected(self) -> None:
         match self.current:
             case VideoEntry(url=url):
                 self.post_message(self.Picked(url))
+            case JsonEntry(path=path) as entry:
+                page = _page_widget(entry)
+                if not isinstance(page, CommentList):
+                    page = VerticalScroll(page)
+                self.app.push_screen(FileScreen(path, page))
             case FileEntry(path=path) if path.suffix in desktop.TEXT_SUFFIXES:
-                self.app.push_screen(FileScreen(path))
+                text = path.read_text(encoding="utf-8")
+                viewer = MarkdownViewer(text, open_links=False)
+                self.app.push_screen(FileScreen(path, viewer))
             case FileEntry(path=path):
                 desktop.open_path(path)
 
@@ -138,23 +198,20 @@ class OutputView(Horizontal):
 
     @on(Button.Pressed, "#copy")
     def action_copy(self) -> None:
-        match self.current:
-            case VideoEntry(url=url):
-                try:
-                    desktop.copy_text(url)
-                except desktop.ClipboardError as error:
-                    self.notify(f"Could not copy: {error}", severity="error")
-                    return
-                self.notify("Copied the video's link")
-            case FileEntry(path=path):
-                try:
-                    copied = desktop.copy(path)
-                except (OSError, desktop.ClipboardError) as error:
-                    self.notify(
-                        f"Could not copy {path.name}: {error}", severity="error"
-                    )
-                    return
-                self.notify(f"Copied the {copied}")
+        self._copy(self.current.copy, self.current.copies)
+
+    @on(Button.Pressed, "#copy-json")
+    def action_copy_json(self) -> None:
+        if isinstance(self.current, JsonEntry):
+            self._copy(self.current.copy_json, "JSON")
+
+    def _copy(self, copy: Callable[[], None], copied: str) -> None:
+        try:
+            copy()
+        except (OSError, desktop.ClipboardError) as error:
+            self.notify(f"Could not copy: {error}", severity="error")
+            return
+        self.notify(f"Copied {copied}")
 
     @work(exclusive=True)
     async def _preview(self) -> None:
@@ -168,27 +225,26 @@ class OutputView(Horizontal):
                 link.label = url
                 facts.update("")
                 await body.mount(Static(label))
-            case FileEntry(path=path, folder=folder, facts=details):
+            case FileEntry(folder=folder, facts=details) as entry:
                 link.label = f"{folder.relative_to(Path.cwd(), walk_up=True)}/"
                 facts.update(details)
-                await body.mount(_preview_widget(path))
+                await body.mount(_preview_widget(entry))
         body.scroll_home(animate=False)
 
 
 class FileScreen(Screen[None]):
-    """A saved Markdown file rendered with its headings listed beside it, or a JSON file as a code block."""
-
     BINDINGS: ClassVar[list[BindingType]] = [
         Binding("escape", "app.pop_screen", "Back")
     ]
 
-    def __init__(self, path: Path) -> None:
+    def __init__(self, path: Path, body: Widget) -> None:
         super().__init__()
         self.path = path
+        self.body = body
 
     def compose(self) -> ComposeResult:
         yield Static(str(self.path), id="heading")
-        yield MarkdownViewer(_markdown(self.path), open_links=False)
+        yield self.body
         yield Footer()
 
 
@@ -211,6 +267,10 @@ def entries(command: str, payload: Any) -> list[Entry]:
             return []
 
 
+def entry_label(part: str, name: str) -> str:
+    return f"{part:<{PART_COLUMN}}{name}"
+
+
 def warnings(payload: Any) -> list[str]:
     """Vision parts and degraded search results carry `warnings`; nothing else does."""
     items = payload.values() if isinstance(payload, dict) else payload
@@ -228,11 +288,14 @@ def clock(seconds: float) -> str:
     return f"{hours}:{minute:02}:{second:02}" if hours else f"{minute}:{second:02}"
 
 
-def _preview_widget(path: Path) -> Widget:
+def _preview_widget(entry: FileEntry) -> Widget:
+    path = entry.path
     if not path.exists():
         return Static(f"{path.name} is no longer there.")
+    if isinstance(entry, JsonEntry):
+        return _page_widget(entry)
     if path.suffix in desktop.TEXT_SUFFIXES:
-        return Markdown(_markdown(path), open_links=False)
+        return Markdown(path.read_text(encoding="utf-8"), open_links=False)
     if path.suffix in IMAGE_SUFFIXES and Image is not None:
         return Image(path)
     if path.is_dir():
@@ -240,24 +303,34 @@ def _preview_widget(path: Path) -> Widget:
     return Static("A file: o opens it, f opens its folder, c copies it.")
 
 
-def _markdown(path: Path) -> str:
-    """JSON shows as a fenced code block, so every text file reads as Markdown."""
-    text = path.read_text(encoding="utf-8")
-    return f"```json\n{text}\n```" if path.suffix == ".json" else text
+def _page_widget(entry: JsonEntry) -> Widget:
+    page = read_page(entry.part, entry.path)
+    if isinstance(page, CommentsPage):
+        return CommentList(page)
+    return Static(page.content, classes="page")
 
 
 def _part_entries(name: str, part: Any) -> list[Entry]:
     """Frames downloaded at given times come as a list, one file each; vision adds its collages after picks.json."""
     if isinstance(part, list):
         return [_file_entry(name, item["path"]) for item in part]
-    entries: list[Entry] = [_file_entry(name, part["path"], _facts(part))]
+    if name not in ("comments", "metadata", "vision"):
+        return [_file_entry(name, part["path"], _facts(part))]
+    entries: list[Entry] = [
+        JsonEntry(
+            entry_label(name, Path(part["path"]).name),
+            Path(part["path"]),
+            _facts(part),
+            name,
+        )
+    ]
     if name == "vision":
         entries += [_file_entry(name, collage) for collage in part["collages"]]
     return entries
 
 
 def _file_entry(name: str, path: str, facts: str = "") -> FileEntry:
-    return FileEntry(f"{name:<{PART_COLUMN}}{Path(path).name}", Path(path), facts)
+    return FileEntry(entry_label(name, Path(path).name), Path(path), facts)
 
 
 def _facts(part: dict[str, Any]) -> str:
