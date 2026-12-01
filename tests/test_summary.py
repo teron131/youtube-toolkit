@@ -3,6 +3,9 @@
 import hashlib
 import json
 from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
 
 from youtube_toolkit.artifacts import Cached
 from youtube_toolkit.config import LLMConfig
@@ -26,15 +29,17 @@ SENTENCES = [segment.text for segment in DOCUMENT.segments]
 DIGESTS = [hashlib.sha256(text.encode()).hexdigest()[:6] for text in SENTENCES]
 
 
-def fake_openai(monkeypatch) -> list[tuple[str, str, object]]:
+def fake_openai(
+    monkeypatch, *, finish_reason: str = "stop"
+) -> list[tuple[str, str, object]]:
     """Records each request's (system, user, response_format) in order, with None as the response_format of a plain text request."""
     requests = []
 
     def response(**message):
-        message = type("Message", (), message)
-        return type(
-            "Response", (), {"choices": [type("Choice", (), {"message": message})]}
+        choice = SimpleNamespace(
+            message=SimpleNamespace(**message), finish_reason=finish_reason
         )
+        return SimpleNamespace(choices=[choice])
 
     class Completions:
         async def create(self, **kwargs):
@@ -129,6 +134,15 @@ def test_a_summary_with_the_same_settings_is_reused_until_fresh(
     )
     assert other.path != first.path
     assert len(requests) == 9
+
+
+def test_a_reply_cut_before_its_end_saves_no_summary(monkeypatch, tmp_path) -> None:
+    monkeypatch.chdir(tmp_path)
+    fake_openai(monkeypatch, finish_reason="length")
+
+    with pytest.raises(RuntimeError, match="cut before its end"):
+        summarize_transcript(transcript(tmp_path), CONFIG, language=None, fresh=False)
+    assert not list(tmp_path.rglob("summaries/*"))
 
 
 def transcript(tmp_path: Path) -> Cached[TranscriptDocument]:

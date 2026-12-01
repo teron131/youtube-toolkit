@@ -272,8 +272,8 @@ def entry_label(part: str, name: str) -> str:
 
 
 def warnings(payload: Any) -> list[str]:
-    """Vision parts and degraded search results carry `warnings`; nothing else does."""
-    items = payload.values() if isinstance(payload, dict) else payload
+    """A video's parts, degraded search results, and a channel listing itself carry `warnings`; nothing else does."""
+    items = [payload, *payload.values()] if isinstance(payload, dict) else payload
     return [
         warning
         for item in items

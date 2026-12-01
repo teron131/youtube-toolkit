@@ -8,9 +8,9 @@ import shutil
 from typing import Any, Literal, TypedDict
 
 from .artifacts import filename_stem, temporary_directory
-from .ffmpeg_utils import decode_frame
+from .ffmpeg_utils import decode_frame, range_fault
 from .schemas import VideoMetadata
-from .youtube import YtDlpClient
+from .youtube import YtDlpClient, media_streams
 
 type MediaKind = Literal["video", "audio"]
 type FrameKind = Literal["frames", "keyframes"]
@@ -64,7 +64,7 @@ def download_media(
 ) -> MediaDownload:
     """`start` and `end` in seconds keep only that span, which opens on the first frame at or after `start`; an `end` past the video stops at its end.
 
-    The file name holds the kind, the video's quality, and the range, so a file already there is that same download and comes back without downloading, with `reused` set, unless `fresh` downloads it again.
+    The file name holds the kind, the video's quality, and the range, so a file already there is that same download and comes back without downloading, with `reused` set, unless `fresh` downloads it again or its range is missing part of a stream.
     The quality names the requested cap, so a video smaller than it is downloaded again under each larger cap.
     A failed download can leave yt-dlp's .part files beside the target, which a rerun resumes, or for a range overwrites.
     """
@@ -72,16 +72,21 @@ def download_media(
     first, last, section = _download_range(metadata, start, end)
     labels = ([] if kind == "audio" else [quality]) + _range_labels(section)
     extension = "m4a" if kind == "audio" else "mp4"
+    height = None if kind == "audio" else DOWNLOAD_SIZES[quality][1]
     path = Path.cwd() / f"{filename_stem(metadata, '_'.join(labels))}.{extension}"
-    if path.exists() and not fresh:
+    if (
+        path.exists()
+        and not fresh
+        and (section is None or _holds_section(path, height, section))
+    ):
         return {"path": str(path), "bytes": path.stat().st_size, "reused": True}
     _require_ffmpeg()
     client.download_media(
         payload,
         path,
-        height=None if kind == "audio" else DOWNLOAD_SIZES[quality][1],
+        height=height,
         section=section,
-        overwrite=fresh,
+        overwrite=fresh or path.exists(),
         timeout_seconds=_download_timeout(first, last),
     )
     return {"path": str(path), "bytes": path.stat().st_size, "reused": False}
@@ -202,6 +207,13 @@ def download_frames_at(
         {"path": str(path), "reused": time not in missing}
         for time, path in paths.items()
     ]
+
+
+def _holds_section(
+    path: Path, height: int | None, section: tuple[float, float]
+) -> bool:
+    start, end = section
+    return range_fault(path, media_streams(height), end - start) is None
 
 
 def _download_range(

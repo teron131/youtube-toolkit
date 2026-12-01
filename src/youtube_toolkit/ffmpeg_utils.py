@@ -1,10 +1,11 @@
-"""Decode video keyframes or single frames into RGB arrays and audio into mono PCM through bounded FFmpeg subprocesses.
+"""Decode video keyframes or single frames into RGB arrays and audio into mono PCM, and judge whether a cut range arrived whole, through bounded FFmpeg subprocesses.
 
 NumPy loads only when decoding is requested, keeping imports usable without the optional media dependencies.
 """
 
 from __future__ import annotations
 
+import json
 import os
 from pathlib import Path
 import re
@@ -20,6 +21,8 @@ FFMPEG_THREADS = min(4, os.process_cpu_count() or 1)
 # showinfo logs one line per frame: `[Parsed_showinfo_0 @ ADDRESS] n:N pts:PTS pts_time:SECONDS ...` → `SECONDS`.
 SHOWINFO_PTS_TIME = re.compile(rb"Parsed_showinfo[^\n]*?pts_time:\s*(-?[0-9.]+)")
 SAMPLE_RATE = 16_000
+# YouTube gives a video's length in whole seconds, so a range that runs to the end can come out up to a second short.
+RANGE_SHORTFALL_SECONDS = 1.0
 
 
 def run_ffmpeg(
@@ -57,8 +60,9 @@ def decode_keyframes(
             "-filter_threads",
             "1",
             "-y",
-            "-skip_frame",
-            "nokey",
+            # The VP9 decoder ignores -skip_frame, so the other packets are dropped before any decoder sees them.
+            "-bsf:v",
+            "noise=drop=not(key)",
             "-ss",
             str(start),
             "-i",
@@ -151,6 +155,33 @@ def _rgb_frames(output: bytes, width: int, height: int) -> np.ndarray:
     if pixels.size % frame_bytes:
         raise ValueError(f"FFmpeg returned incomplete RGB frames ({pixels.size} bytes)")
     return pixels.reshape(-1, height, width, 3)
+
+
+def range_fault(path: Path, kinds: list[str], seconds: float) -> str | None:
+    """Why the file does not hold `seconds` of every kind of stream in kinds, `video` or `audio`, worded to follow its name, or None when it does."""
+    try:
+        lengths = stream_seconds(path)
+    except subprocess.CalledProcessError:
+        return "is unreadable"
+    # Nothing at all fails even a range shorter than the allowance.
+    shortest = max(0.0, seconds - RANGE_SHORTFALL_SECONDS)
+    for kind in kinds:
+        held = lengths.get(kind, 0.0)
+        if held <= shortest:
+            return f"holds {held:g} of {seconds:g} seconds of {kind}"
+    return None
+
+
+def stream_seconds(path: Path) -> dict[str, float]:
+    """The length of each kind of stream the mp4 or m4a holds; a stream without packets states none and counts as empty, as any in WebM would."""
+    probed = run_ffmpeg(
+        "ffprobe",
+        ["-show_entries", "stream=codec_type,duration", "-of", "json", str(path)],
+    )
+    return {
+        stream["codec_type"]: float(stream.get("duration", 0))
+        for stream in json.loads(probed.stdout)["streams"]
+    }
 
 
 def decode_audio(audio_path: Path) -> np.ndarray:

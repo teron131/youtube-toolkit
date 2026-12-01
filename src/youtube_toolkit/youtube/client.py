@@ -6,6 +6,7 @@ Metadata, search, and listing responses are saved as records when fetched; recor
 from __future__ import annotations
 
 from collections.abc import Callable
+from functools import partial
 import json
 from pathlib import Path
 import re
@@ -16,6 +17,7 @@ from urllib.parse import unquote, urlencode, urlparse
 
 from ..artifacts import write_record
 from ..execution import PROGRESS_PREFIX, machine_slot, retry_transient, step
+from ..ffmpeg_utils import range_fault
 from ..identity import VideoRef, normalize_youtube_url, require_video_id
 
 SEARCH_SORT_PARAMS = {
@@ -29,6 +31,8 @@ DOWNLOAD_AUDIO_FORMAT = "bestaudio[ext=m4a]"
 VIDEO_FORMAT_SORT = "+hdr,res,fps,vcodec:vp9,vbr"
 # ffmpeg cuts a range from one open-ended request, which YouTube throttles to about playback speed, so it asks in bounded requests of the size yt-dlp's own YouTube downloads use.
 RANGE_REQUEST_BYTES = 10 * 1024 * 1024
+# ffmpeg, which only ranges go through, copies a range from the keyframe before its start. An mp4 marks that lead-in to be skipped, while WebM, which VP9 without sound arrives in, plays it and so puts every frame seconds late.
+SILENT_RANGE_CONTAINER = ("--downloader-args", "ffmpeg_o:-f mp4")
 # yt-dlp writes `SECTION_START PATH` for each clip it saves: `75 /DIR/75.mp4`.
 CLIP_PRINT_TEMPLATE = "after_move:%(section_start)s %(filepath)s"
 AUDIO_PRINT_TEMPLATE = "after_move:%(filepath)s"
@@ -42,10 +46,14 @@ YTDLP_DOWNLOAD_TIMEOUT_SECONDS = 10 * 60
 # YouTube refuses requests in short bursts, so a refused process is retried after growing pauses.
 FORBIDDEN_RETRIES = 3
 FORBIDDEN_BACKOFF_SECONDS = 5.0
+INCOMPLETE_RETRIES = 2
+INCOMPLETE_BACKOFF_SECONDS = 5.0
 # YouTube marks machine-translated caption tracks with a tlang query parameter.
 TRANSLATED_TRACK_URL = re.compile(r"[?&]tlang=")
 # yt-dlp runs as a module of this interpreter, so the installed package version is the one used.
 YTDLP_COMMAND = (sys.executable, "-m", "yt_dlp", "--no-cache-dir")
+# yt-dlp by default keeps the pages it has when YouTube leaves one out of a listing or the comments, and only warns.
+REQUIRE_EVERY_PAGE = "youtube:raise_incomplete_data"
 # Downloads print yt-dlp's own progress lines, which go to stdout, so a download's stdout is this process's stderr: `youtube: 1280x720  45.0% of  312.00MiB at   12.00MiB/s ETA 00:20` every few seconds.
 PROGRESS_ARGUMENTS = (
     "--progress",
@@ -59,6 +67,19 @@ STDERR_DESCRIPTOR = 2
 
 
 class YtDlpForbidden(RuntimeError): ...
+
+
+class IncompleteDownload(RuntimeError): ...
+
+
+def lookup_warning(failures: dict[str, Exception], *, attempted: int) -> str:
+    video_id, error = next(iter(failures.items()))
+    return f"{len(failures)} of {attempted} video lookups failed, so videos may be missing; {video_id}: {error}"
+
+
+def media_streams(height: int | None) -> list[str]:
+    """The kinds of stream in what `download_media` saves."""
+    return ["audio"] if height is None else ["video", "audio"]
 
 
 class YtDlpClient:
@@ -105,7 +126,7 @@ class YtDlpClient:
                 "--no-playlist",
                 "--write-comments",
                 "--extractor-args",
-                f"youtube:comment_sort=top;max_comments={limit},all,0,0,1;player_skip=js",
+                f"{REQUIRE_EVERY_PAGE};comment_sort=top;max_comments={limit},all,0,0,1;player_skip=js",
                 "--ignore-no-formats-error",
                 normalize_youtube_url(video_ref),
             ],
@@ -134,6 +155,8 @@ class YtDlpClient:
                 # Results show only how long ago each video was uploaded, which this turns into an approximate timestamp.
                 "--extractor-args",
                 "youtubetab:approximate_date",
+                "--extractor-args",
+                REQUIRE_EVERY_PAGE,
                 "--playlist-end",
                 str(fetch),
                 search_url,
@@ -152,6 +175,8 @@ class YtDlpClient:
                 "--no-warnings",
                 "--dump-single-json",
                 "--flat-playlist",
+                "--extractor-args",
+                REQUIRE_EVERY_PAGE,
                 "--playlist-end",
                 str(last),
                 channel_url,
@@ -167,7 +192,7 @@ class YtDlpClient:
         """Saves the sound in directory, which the caller removes along with any partial files."""
         step("downloading the sound")
         saved = directory / "saved.txt"
-        _download(
+        return _download(
             [
                 *YTDLP_COMMAND,
                 "--quiet",
@@ -183,10 +208,8 @@ class YtDlpClient:
             metadata,
             action="audio download",
             timeout_seconds=YTDLP_DOWNLOAD_TIMEOUT_SECONDS,
+            collect=partial(_saved_audio, saved),
         )
-        if not saved.is_file():
-            raise RuntimeError(f"yt-dlp completed but saved no audio in {directory}")
-        return Path(saved.read_text(encoding="utf-8").strip())
 
     def download_media(
         self,
@@ -198,7 +221,7 @@ class YtDlpClient:
         overwrite: bool,
         timeout_seconds: int,
     ) -> None:
-        """Writes an mp4 with sound no taller than `height`, or with None the m4a sound alone, keeping only `section` in seconds when given, opened on the first frame at or after its start."""
+        """Writes an mp4 with sound no taller than `height`, or with None the m4a sound alone, keeping only `section` in seconds when given, opened on the first frame at or after its start; a section that keeps arriving with a stream missing or cut short is deleted and raises."""
         command = [
             *YTDLP_COMMAND,
             "--quiet",
@@ -226,9 +249,8 @@ class YtDlpClient:
             metadata,
             action="download",
             timeout_seconds=timeout_seconds,
+            collect=partial(_require_file, path, media_streams(height), section),
         )
-        if not path.exists():
-            raise RuntimeError(f"yt-dlp completed but did not create {path}")
 
     def download_silent_video(
         self,
@@ -240,7 +262,7 @@ class YtDlpClient:
         max_bytes: int | None,
         timeout_seconds: int,
     ) -> None:
-        """Writes the picture alone no taller than `height`, keeping only `section` in seconds when given, opened on the first frame at or after its start; a file over max_bytes is deleted and raises."""
+        """Writes the picture alone no taller than `height`, keeping only `section` in seconds when given, opened on the first frame at or after its start; a section that keeps arriving cut short, or a file over max_bytes, is deleted and raises."""
         path.parent.mkdir(parents=True, exist_ok=True)
         command = [
             *YTDLP_COMMAND,
@@ -252,6 +274,7 @@ class YtDlpClient:
             "--output",
             _literal_template(path),
             *_range_arguments([] if section is None else [section]),
+            *SILENT_RANGE_CONTAINER,
         ]
         # yt-dlp judges --max-filesize by the whole stream, which would refuse a short section of a long video, so a section is checked only once saved.
         if max_bytes is not None and section is None:
@@ -262,9 +285,8 @@ class YtDlpClient:
             metadata,
             action="video download",
             timeout_seconds=timeout_seconds,
+            collect=partial(_require_file, path, ["video"], section),
         )
-        if not path.exists():
-            raise RuntimeError(f"yt-dlp completed but did not create {path}")
         if max_bytes is not None and path.stat().st_size > max_bytes:
             path.unlink()
             raise RuntimeError(f"yt-dlp video download exceeded {max_bytes} bytes")
@@ -278,40 +300,29 @@ class YtDlpClient:
         sections: list[tuple[float, float]],
         timeout_seconds: int,
     ) -> list[Path]:
-        """Writes the picture alone of each section in seconds, no taller than `height`, as its own clip in directory, all in one yt-dlp run; clips come back in sections' order, each opened on the first frame at or after its start."""
+        """Writes the picture alone of each section in seconds, no taller than `height`, as its own clip in directory, all in one yt-dlp run; clips come back in sections' order, each opened on the first frame at or after its start; a clip that keeps arriving empty or cut short raises."""
         directory.mkdir(parents=True, exist_ok=True)
         step("downloading %d short %dp clips", len(sections), height)
         saved = directory / "saved.txt"
-        _download(
+        return _download(
             [
                 *YTDLP_COMMAND,
                 "--quiet",
                 "--no-warnings",
                 *_video_format_arguments(height, sound=False),
                 "--output",
-                str(Path(_literal_template(directory)) / "%(section_start)s.%(ext)s"),
+                str(Path(_literal_template(directory)) / "%(section_start)s.mp4"),
                 "--print-to-file",
                 CLIP_PRINT_TEMPLATE,
                 _literal_template(saved),
                 *_range_arguments(sections),
+                *SILENT_RANGE_CONTAINER,
             ],
             metadata,
             action="clip download",
             timeout_seconds=timeout_seconds,
+            collect=partial(_saved_clips, saved, sections),
         )
-        lines = (
-            saved.read_text(encoding="utf-8").splitlines() if saved.is_file() else []
-        )
-        clips = {
-            float(start): Path(path)
-            for start, path in (line.split(" ", 1) for line in lines if line)
-        }
-        missing = [start for start, _ in sections if start not in clips]
-        if missing:
-            raise RuntimeError(
-                f"yt-dlp completed but saved no clip from {missing[0]} seconds"
-            )
-        return [clips[start] for start, _ in sections]
 
     def _json(
         self,
@@ -346,21 +357,84 @@ def _request_json(command: list[str], *, error_message: str) -> dict[str, Any]:
     return data
 
 
-def _download(
+def _download[Result](
     command: list[str],
     metadata: dict[str, Any],
     *,
     action: str,
     timeout_seconds: int,
-) -> None:
-    """Starts yt-dlp from metadata already fetched rather than the video's address, sparing it a lookup of the video that takes seconds; when the metadata's stream addresses have expired or are refused, yt-dlp looks the video up afresh itself."""
-    _run(
-        [*command, *PROGRESS_ARGUMENTS, "--load-info-json", "-"],
-        action=action,
-        timeout_seconds=timeout_seconds,
-        stdin=json.dumps(metadata),
-        show_progress=True,
+    collect: Callable[[], Result],
+) -> Result:
+    """Starts yt-dlp from metadata already fetched rather than the video's address, sparing it a lookup of the video that takes seconds; when the metadata's stream addresses have expired or are refused, yt-dlp looks the video up afresh itself.
+
+    `collect` then checks and returns what was saved, and an IncompleteDownload from it runs the download again.
+    """
+
+    def attempt() -> Result:
+        _run(
+            [
+                *command,
+                # yt-dlp by default leaves a segment it cannot get out of the file and reports success.
+                "--abort-on-unavailable-fragments",
+                *PROGRESS_ARGUMENTS,
+                "--load-info-json",
+                "-",
+            ],
+            action=action,
+            timeout_seconds=timeout_seconds,
+            stdin=json.dumps(metadata),
+            show_progress=True,
+        )
+        return collect()
+
+    return retry_transient(
+        attempt,
+        attempts=INCOMPLETE_RETRIES + 1,
+        backoff_seconds=INCOMPLETE_BACKOFF_SECONDS,
+        retryable_errors=(IncompleteDownload,),
     )
+
+
+def _saved_audio(saved: Path) -> Path:
+    if not saved.is_file():
+        raise RuntimeError(f"yt-dlp completed but saved no audio in {saved.parent}")
+    return Path(saved.read_text(encoding="utf-8").strip())
+
+
+def _saved_clips(saved: Path, sections: list[tuple[float, float]]) -> list[Path]:
+    lines = saved.read_text(encoding="utf-8").splitlines() if saved.is_file() else []
+    clips = {
+        float(start): Path(path)
+        for start, path in (line.split(" ", 1) for line in lines if line)
+    }
+    missing = [start for start, _ in sections if start not in clips]
+    if missing:
+        raise RuntimeError(
+            f"yt-dlp completed but saved no clip from {missing[0]} seconds"
+        )
+    for section in sections:
+        _require_section(clips[section[0]], ["video"], section)
+    return [clips[start] for start, _ in sections]
+
+
+def _require_file(
+    path: Path, kinds: list[str], section: tuple[float, float] | None
+) -> None:
+    if not path.exists():
+        raise RuntimeError(f"yt-dlp completed but did not create {path}")
+    if section is not None:
+        _require_section(path, kinds, section)
+
+
+def _require_section(
+    path: Path, kinds: list[str], section: tuple[float, float]
+) -> None:
+    """Deletes a file that does not hold the whole section, because ffmpeg can lose one stream's requests and still exit successfully, and a file under the final name passes for a finished download."""
+    start, end = section
+    fault = range_fault(path, kinds, end - start)
+    if fault is not None:
+        path.unlink()
+        raise IncompleteDownload(f"The download of {path.name} {fault}")
 
 
 def _video_format_arguments(height: int, *, sound: bool) -> list[str]:

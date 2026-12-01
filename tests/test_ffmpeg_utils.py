@@ -97,8 +97,8 @@ def test_decode_keyframes_skips_other_frames_and_keeps_window_timestamps(
     )
     (command,) = calls
     assert command[command.index("-loglevel") + 1] == "info"
-    assert command[command.index("-skip_frame") + 1] == "nokey"
-    assert command.index("-skip_frame") < command.index("-i")
+    assert command[command.index("-bsf:v") + 1] == "noise=drop=not(key)"
+    assert command.index("-bsf:v") < command.index("-i")
     assert command[command.index("-vf") + 1].startswith("showinfo,scale=960:540")
     assert command[command.index("-fps_mode") + 1] == "passthrough"
     assert command[command.index("-threads") + 1] == str(ffmpeg_utils.FFMPEG_THREADS)

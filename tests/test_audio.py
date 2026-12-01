@@ -113,9 +113,8 @@ def test_search_listing_asks_for_approximate_upload_dates(monkeypatch) -> None:
     YtDlpClient().search("Claude Fable 5", fetch=10, sort="relevance")
 
     [command] = commands
-    assert (
-        command[command.index("--extractor-args") + 1] == "youtubetab:approximate_date"
-    )
+    assert "youtubetab:approximate_date" in command
+    assert "youtube:raise_incomplete_data" in command
 
 
 @pytest.mark.parametrize(

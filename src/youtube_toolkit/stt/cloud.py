@@ -271,6 +271,10 @@ def _send_to_gemini(
         ) from error
     except httpx2.TransportError as error:
         raise RuntimeError(f"{provider.label} STT request failed: {error}") from error
+    # Any reason other than STOP, such as the output limit, leaves the rest of the recording untranscribed.
+    reason = response.candidates[0].finish_reason if response.candidates else None
+    if reason is not None and reason is not types.FinishReason.STOP:
+        raise RuntimeError(f"{provider.label} STT stopped early: {reason.name}")
     text = " ".join(
         part_text
         for part in response.parts or []

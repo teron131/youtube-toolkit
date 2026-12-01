@@ -18,6 +18,10 @@ from .config import LLMConfig
 REQUEST_TIMEOUT_SECONDS = 120
 
 
+class CutReplyError(RuntimeError):
+    pass
+
+
 class ChatModel:
     """Settings left as None are not sent, so the host's defaults apply. Sync calls from any thread share one connection pool, closed when the model is garbage-collected; async calls must all run on one event loop, since the async pool binds to the first."""
 
@@ -58,7 +62,7 @@ class ChatModel:
         *,
         schema: type[BaseModel] | None = None,
     ) -> str | BaseModel:
-        """The reply text, empty when the model sends none, or with `schema`, the reply as that Pydantic model through structured outputs; a request that still fails after the SDK's retries, or a reply that does not fit `schema`, raises RuntimeError."""
+        """The reply text, empty when the model sends none, or with `schema`, the reply as that Pydantic model through structured outputs; a request that still fails after the SDK's retries, or a reply that does not fit `schema`, raises RuntimeError, and a text reply stopped before its end raises CutReplyError."""
         messages = _messages(system, user)
         try:
             if schema is not None:
@@ -126,8 +130,14 @@ def _messages(system: str, user: str) -> list[ChatCompletionMessageParam]:
 
 
 def _reply(response: ChatCompletion) -> str:
-    content = response.choices[0].message.content if response.choices else None
-    return content or ""
+    if not response.choices:
+        return ""
+    choice = response.choices[0]
+    if choice.finish_reason in ("length", "content_filter"):
+        raise CutReplyError(
+            f"The model's reply was cut before its end ({choice.finish_reason})"
+        )
+    return choice.message.content or ""
 
 
 def _parsed[Reply: BaseModel](response: ParsedChatCompletion[Reply]) -> Reply:

@@ -6,12 +6,13 @@ from collections.abc import Callable
 import re
 
 from ..execution import collect_concurrently
+from ..llm import ChatModel, CutReplyError
 from ..prompts import HEADER, TRANSLATION_TARGET
 from ..schemas import TranscriptDocument
 from ..transcript import repeated_names
 
 MAX_WORKERS = 64
-# Counts attempts at a reply that is empty, misses an ID, or fails its step's checks; the SDK already retries transport failures.
+# Counts attempts at a reply that is empty, cut short, misses an ID, or fails its step's checks; the SDK already retries transport failures.
 ATTEMPTS = 3
 # A reply line opens with its item's ID, so a merged or split item shows as a missing ID or a line without one instead of shifting every later line onto the wrong item.
 # " [LINE12]  TEXT" → ("12", "TEXT")
@@ -56,6 +57,14 @@ def request(
 def numbered(lines: list[str]) -> str:
     block = "\n".join(f"[LINE{number}] {line}" for number, line in enumerate(lines, 1))
     return f'<lines count="{len(lines)}">\n{block}\n</lines>'
+
+
+def ask(llm: ChatModel, system: str, user: str) -> str:
+    """A cut reply comes back empty, since its last line is not whole and each step already handles an empty reply."""
+    try:
+        return llm.invoke(system, user)
+    except CutReplyError:
+        return ""
 
 
 def replies(reply: str, count: int) -> dict[int, str]:

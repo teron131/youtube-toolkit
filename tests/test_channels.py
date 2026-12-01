@@ -97,6 +97,7 @@ def test_unlimited_days_window_uses_bounded_first_fetch(monkeypatch) -> None:
 
     assert calls == [("https://www.youtube.com/@OpenAI/videos", 10)]
     assert sorted(metadata_calls) == ["old", "recent"]
+    assert "warnings" not in listing
     assert listing["entries"] == [
         {"id": "recent", "title": "Recent", "upload_date": "20260630"}
     ]
@@ -140,6 +141,9 @@ def test_days_window_grows_listing_and_dates_each_video_once(monkeypatch) -> Non
         video_id for video_id in video_ids[:24] if video_id != "video005"
     ]
     assert listing["entries"][-1]["upload_date"] == "20260724"
+    assert listing["warnings"] == [
+        "1 of 32 video lookups failed, so videos may be missing; video005: members-only video"
+    ]
 
 
 def test_days_window_stops_when_no_listed_video_can_be_dated() -> None:
@@ -157,13 +161,15 @@ def test_days_window_stops_when_no_listed_video_can_be_dated() -> None:
             metadata_calls.append(video_id)
             raise RuntimeError("members-only video")
 
-    listing = fetch_channel_videos(
-        "@OpenAI", options=ChannelOptions(days=7), client=FakeClient()
-    )
+    with pytest.raises(
+        RuntimeError, match=r"8 of 8 video lookups failed.*members-only"
+    ):
+        fetch_channel_videos(
+            "@OpenAI", options=ChannelOptions(days=7), client=FakeClient()
+        )
 
     assert listing_sizes == [10]
     assert len(metadata_calls) == channels.MAX_CONCURRENT_METADATA_FETCHES
-    assert listing["entries"] == []
 
 
 def test_validate_channel_options_rejects_non_positive_values() -> None:

@@ -2,6 +2,7 @@
 
 from pathlib import Path
 import re
+from types import SimpleNamespace
 
 import httpx2
 import openai
@@ -29,6 +30,10 @@ BLOCK = re.compile(r"<(before|lines|after)[^>]*>\n(.*?)\n</\1>", re.DOTALL)
 LINE_ID = re.compile(r"^\[LINE\d+\] ")
 
 
+class CutReply(str):
+    """Text the fake model stops writing at its length limit."""
+
+
 def fake_openai(monkeypatch, answer, starts=lambda _lines: "NONE"):
     """`answer` maps one rewrite request's lines, without their IDs, onto the reply text the fake model returns, and `starts` does the same for paragraph-start requests."""
     requests = []
@@ -47,10 +52,11 @@ def fake_openai(monkeypatch, answer, starts=lambda _lines: "NONE"):
             }
             requests.append(request)
             reply = (starts if "turning points" in system else answer)(request["lines"])
-            message = type("Message", (), {"content": reply})
-            return type(
-                "Response", (), {"choices": [type("Choice", (), {"message": message})]}
+            choice = SimpleNamespace(
+                message=SimpleNamespace(content=reply),
+                finish_reason="length" if isinstance(reply, CutReply) else "stop",
             )
+            return SimpleNamespace(choices=[choice])
 
     class Client:
         def __init__(self, **_kwargs):
@@ -270,6 +276,32 @@ def test_a_reply_missing_an_id_is_asked_for_again(monkeypatch, tmp_path) -> None
         TranscriptSegment(1, 2, "T S1."),
     ]
     assert len(requests) == 2
+
+
+def test_a_cut_reply_is_asked_for_again(monkeypatch, tmp_path) -> None:
+    monkeypatch.chdir(tmp_path)
+    replies = iter(
+        [CutReply("[LINE1] T S0.\n[LINE2] T"), "[LINE1] T S0.\n[LINE2] T S1."]
+    )
+    fake_openai(monkeypatch, lambda _lines: next(replies))
+    segments = [TranscriptSegment(index, index + 1, f"S{index}.") for index in range(2)]
+    document = TranscriptDocument(METADATA, "es", "subtitles", segments)
+
+    result = translate(document, "en")
+
+    assert [segment.text for segment in result.segments] == ["T S0.", "T S1."]
+
+
+def test_a_translation_that_leaves_out_a_run_of_lines_fails(
+    monkeypatch, tmp_path
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    fake_openai(monkeypatch, lambda _lines: "[LINE1] T S0.\n[LINE6] T S5.")
+    segments = [TranscriptSegment(index, index + 1, f"S{index}.") for index in range(6)]
+    document = TranscriptDocument(METADATA, "es", "subtitles", segments)
+
+    with pytest.raises(RewriteError, match="translated 5 lines as one"):
+        translate(document, "en")
 
 
 def test_replies_drop_labels_and_stray_ids_and_join_lines_without_one(

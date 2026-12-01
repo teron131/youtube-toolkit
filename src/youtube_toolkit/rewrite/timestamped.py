@@ -11,6 +11,7 @@ from ..schemas import TranscriptSegment
 from .requests import (
     ATTEMPTS,
     RewriteError,
+    ask,
     fixed_batches,
     replies,
     request,
@@ -21,6 +22,8 @@ LINES_PER_BATCH = 20
 # A caption line is often a fragment, and its neighbours show the sentence it belongs to.
 CONTEXT_LINES = 4
 MIN_LINE_SIMILARITY = 0.5
+# A caption line is a few words, so putting a sentence into another language's word order merges two or three; a longer run was left out.
+MAX_MERGED_LINES = 4
 
 
 def rewrite_lines(
@@ -40,7 +43,7 @@ def rewrite_lines(
         )
         best: dict[int, str] = {}
         for _ in range(ATTEMPTS):
-            best = max(best, replies(llm.invoke(system, user), end - start), key=len)
+            best = max(best, replies(ask(llm, system, user), end - start), key=len)
             if len(best) == end - start:
                 break
         if language and not best:
@@ -62,6 +65,7 @@ def _aligned(
 ) -> list[TranscriptSegment]:
     """A missing ID means the model merged that line into a neighbour, so the entry before it, or after it for a batch's first line, spans both.
 
+    A translation that puts more lines under one ID than merging explains raises RewriteError.
     A cleaned-up copy keeps the original line wherever a reply is too unlike it to be a correction, and keeps a missing line apart when the neighbour's reply reads as that neighbour alone.
     """
     groups: list[tuple[int, int, int]] = []
@@ -83,6 +87,10 @@ def _aligned(
         text = texts[owner]
         merged = TranscriptSegment(span[0].start_seconds, span[-1].end_seconds, text)
         if translated:
+            if len(span) > MAX_MERGED_LINES:
+                raise RewriteError(
+                    f"The model translated {len(span)} lines as one: {text}"
+                )
             segments.append(merged)
             continue
         own = _similarity(lines[owner - 1].text, text)

@@ -302,6 +302,9 @@ def test_gemini_uploads_transcribes_by_reference_and_deletes_the_upload(
     with pytest.raises(ValueError, match="did not include transcript text"):
         transcribe_in_cloud(audio_path, [])
     assert calls[2][1]["config"] is None
+    answer.candidates = [types.Candidate(finish_reason=types.FinishReason.MAX_TOKENS)]
+    with pytest.raises(RuntimeError, match="stopped early: MAX_TOKENS"):
+        transcribe_in_cloud(audio_path, [])
 
 
 def test_a_rejected_gemini_request_reports_its_reason_and_still_deletes_the_upload(

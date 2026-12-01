@@ -18,6 +18,7 @@ from ..transcript import split_sentences
 from .requests import (
     ATTEMPTS,
     RewriteError,
+    ask,
     fixed_batches,
     numbered,
     replies,
@@ -90,7 +91,7 @@ def _find_turning_points(
             system += f"\n{CHAPTER_MARKERS}"
         user = f"{header}\n\n<lines>\n" + "\n".join(lines) + "\n</lines>"
         for _ in range(ATTEMPTS):
-            reply = llm.invoke(system, user)
+            reply = ask(llm, system, user)
             openings = {
                 int(number): int(line) - 1
                 for number, line in CHAPTER_ID.findall(reply)
@@ -161,7 +162,7 @@ def _rewrite_paragraphs(
             language=language,
         )
         for _ in range(ATTEMPTS):
-            texts = replies(llm.invoke(system, user), len(sources))
+            texts = replies(ask(llm, system, user), len(sources))
             if len(texts) < len(sources):
                 continue
             rewritten = [texts[number] for number in range(1, len(sources) + 1)]
@@ -198,7 +199,8 @@ def _translate_titles(
     """A chapter title the reply leaves out keeps its original wording."""
     named = {start: title for start, title in titles.items() if title}
     texts = replies(
-        llm.invoke(
+        ask(
+            llm,
             TRANSLATE_TITLES.format(language=language),
             f"{header}\n\n{numbered(list(named.values()))}",
         ),

@@ -49,6 +49,8 @@ from ..youtube import (
 )
 from .health import require_vision
 
+# Music and end screens close many videos without speech, so a shorter silence is not worth a warning.
+SILENT_END_SECONDS = 60
 # CLI option names that apply only with one of their parts' flags, and the sample_vision parameter each vision option sets.
 VISION_OPTIONS = {
     "max_frames": "max_frames",
@@ -289,6 +291,7 @@ def _transcript(
         "language": document.language,
         "source": document.source,
         "reused": transcript.reused,
+        **_transcript_warnings(document),
     }
 
 
@@ -306,7 +309,20 @@ def _summary(
         ),
         "language": language or document.language,
         "reused": summary.reused,
+        **_transcript_warnings(document),
     }
+
+
+def _transcript_warnings(document: TranscriptDocument) -> dict[str, list[str]]:
+    """The `warnings` field of a part made from the document, if any: a provider can stop partway through a recording and still answer successfully, which only the distance to the video's end shows."""
+    duration = document.metadata.duration_seconds
+    if document.source != "speech-to-text" or not document.timed or duration is None:
+        return {}
+    end = max(segment.end_seconds for segment in document.segments)
+    if duration - end <= SILENT_END_SECONDS:
+        return {}
+    warning = f"Speech-to-text ends at {end:.0f} of {duration:.0f} seconds: the rest has no speech, or the provider stopped early, which --fresh tries again"
+    return {"warnings": [warning]}
 
 
 def _comments(video_ref: VideoRef, query: str, *, limit: int) -> dict[str, Any]:

@@ -6,11 +6,12 @@ Native relevance keeps YouTube's order, while recency and popularity sort locall
 from __future__ import annotations
 
 from functools import partial
+import logging
 from typing import Any
 
 from ..execution import collect_concurrently, step
 from ..schemas import normalize_upload_date
-from ..youtube import MAX_CONCURRENT_METADATA_FETCHES, YtDlpClient
+from ..youtube import MAX_CONCURRENT_METADATA_FETCHES, YtDlpClient, lookup_warning
 from .candidates import (
     ChunkResult,
     VideoResult,
@@ -26,13 +27,15 @@ from .request import ResolvedRequest, SearchRequest, resolve_request
 YOUTUBE_OVERSAMPLE_FACTOR = 3
 DATE_FILTER_OVERSAMPLE_FACTOR = 12
 
+logger = logging.getLogger(__name__)
+
 
 def search_videos(request: SearchRequest) -> list[VideoResult] | list[ChunkResult]:
     resolved = resolve_request(request)
 
-    candidates = collect_candidates(resolved)
-    candidates = dedupe_candidates(candidates)
-    candidates = filter_candidates(candidates, resolved)
+    collected = dedupe_candidates(collect_candidates(resolved))
+    candidates = filter_candidates(collected, resolved)
+    _report_failed_lookups(collected, passing=len(candidates))
     if request.mode == "semantic":
         from .semantic import search_transcripts
 
@@ -109,7 +112,7 @@ def hydrate_candidates(
     """Flat listings can omit fields, so unknown values pass a lenient prefilter and only survivors missing a needed field are fetched.
 
     A newest-first listing under an upload cutoff is fetched in batches that stop at the first video older than the cutoff, and with `wanted`, batches stop once that many candidates pass the filters; candidates after the stop are dropped.
-    Failed fetches leave candidates unhydrated for the strict filter to judge.
+    Failed fetches leave candidates unhydrated for the strict filter to judge, with the error under "lookup_error".
     Hydrated candidates keep the raw response under "metadata" for later stages to reuse; it is fetched without stream addresses, so it is unfit for downloads.
     """
     survivors = filter_candidates(candidates, resolved, allow_missing=True)
@@ -131,7 +134,7 @@ def hydrate_candidates(
     hydrated: list[dict[str, Any]] = []
     for start in range(0, len(survivors), max(batch_size, 1)):
         batch = survivors[start : start + batch_size]
-        metadata_by_id, _failures = collect_concurrently(
+        metadata_by_id, failures = collect_concurrently(
             {
                 candidate["id"]: candidate["id"]
                 for candidate in batch
@@ -141,6 +144,11 @@ def hydrate_candidates(
             max_workers=MAX_CONCURRENT_METADATA_FETCHES,
         )
         for candidate in batch:
+            if candidate["id"] in failures:
+                hydrated.append(
+                    {**candidate, "lookup_error": failures[candidate["id"]]}
+                )
+                continue
             metadata = metadata_by_id.get(candidate["id"])
             hydrated.append(
                 candidate
@@ -165,6 +173,22 @@ def hydrate_candidates(
             step("%d results pass the filters; no more lookups needed", wanted)
             break
     return hydrated
+
+
+def _report_failed_lookups(collected: list[dict[str, Any]], *, passing: int) -> None:
+    """Raises when every lookup failed and no video passes the filters, which would read as a search that found nothing."""
+    failures = {
+        candidate["id"]: candidate["lookup_error"]
+        for candidate in collected
+        if "lookup_error" in candidate
+    }
+    if not failures:
+        return
+    fetched = sum("metadata" in candidate for candidate in collected)
+    warning = lookup_warning(failures, attempted=len(failures) + fetched)
+    if not fetched and not passing:
+        raise RuntimeError(warning)
+    logger.warning(warning)
 
 
 def _missing(candidate: dict[str, Any], fields: frozenset[str]) -> bool:

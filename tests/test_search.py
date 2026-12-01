@@ -805,6 +805,57 @@ def test_channel_search_fetches_metadata_missing_from_flat_listings(
     assert results[0]["view_count"] == 30_000
 
 
+def search_with_refused_lookups(monkeypatch, *refused: str) -> list[VideoResult]:
+    """A channel search over two videos whose views only their lookups tell, with the `refused` lookups failing."""
+    video_ids = ["aaaaaaaaaaa", "ddddddddddd"]
+
+    class FakeYtDlpClient:
+        def metadata(self, video_id: str, *, streams: bool) -> dict:
+            if video_id in refused:
+                raise RuntimeError("Sign in to confirm")
+            return {"id": video_id, "duration": 600, "view_count": 30_000}
+
+    def fake_fetch_channel_videos(channel_ref: str, *, options) -> dict:
+        return {
+            "channel_id": "UC1234567890123456789012",
+            "channel_handle": channel_ref,
+            "entries": [
+                {"id": video_id, "title": "Talk", "duration": 600}
+                for video_id in video_ids
+            ],
+        }
+
+    monkeypatch.setattr(
+        search_discovery, "fetch_channel_videos", fake_fetch_channel_videos
+    )
+    monkeypatch.setattr(search_workflow, "YtDlpClient", FakeYtDlpClient)
+    return video_results(
+        SearchRequest(
+            queries=(),
+            limit=30,
+            channels=(ChannelTarget.from_ref("@OpenAI"),),
+            min_views=10_000,
+        )
+    )
+
+
+def test_a_search_names_how_many_lookups_failed_and_why(monkeypatch, caplog) -> None:
+    results = search_with_refused_lookups(monkeypatch, "aaaaaaaaaaa")
+
+    assert [result["video_id"] for result in results] == ["ddddddddddd"]
+    [warning] = [
+        record.message for record in caplog.records if record.levelname == "WARNING"
+    ]
+    assert warning == (
+        "1 of 2 video lookups failed, so videos may be missing; aaaaaaaaaaa: Sign in to confirm"
+    )
+
+
+def test_a_search_fails_when_every_lookup_failed(monkeypatch) -> None:
+    with pytest.raises(RuntimeError, match="2 of 2 video lookups failed"):
+        search_with_refused_lookups(monkeypatch, "aaaaaaaaaaa", "ddddddddddd")
+
+
 def test_channel_date_filter_stops_hydrating_after_listing_passes_cutoff(
     monkeypatch,
 ) -> None:

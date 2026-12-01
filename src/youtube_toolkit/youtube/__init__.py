@@ -15,6 +15,8 @@ from .client import (
     MAX_CONCURRENT_METADATA_FETCHES,
     YTDLP_DOWNLOAD_TIMEOUT_SECONDS,
     YtDlpClient,
+    lookup_warning,
+    media_streams,
 )
 from .comments import DEFAULT_COMMENT_LIMIT, MAX_COMMENT_LIMIT, search_comments
 
@@ -31,5 +33,7 @@ __all__ = [
     "extract_sponsorblock_intervals",
     "fetch_caption_transcript",
     "fetch_channel_videos",
+    "lookup_warning",
+    "media_streams",
     "search_comments",
 ]

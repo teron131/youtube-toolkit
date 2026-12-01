@@ -408,6 +408,9 @@ def test_silent_video_download_takes_the_picture_alone_within_a_size_cap(
         return SimpleNamespace(returncode=0, stderr="")
 
     monkeypatch.setattr("youtube_toolkit.youtube.client.subprocess.run", fake_run)
+    monkeypatch.setattr(
+        "youtube_toolkit.ffmpeg_utils.stream_seconds", lambda _path: {"video": 30.0}
+    )
 
     YtDlpClient().download_silent_video(
         {"id": VIDEO_ID},
@@ -425,6 +428,8 @@ def test_silent_video_download_takes_the_picture_alone_within_a_size_cap(
     assert command[command.index("--format-sort") + 1] == "+hdr,res,fps,vcodec:vp9,vbr"
     assert ("--max-filesize" in command) is (section is None)
     assert ("--download-sections" in command) is (section is not None)
+    assert "ffmpeg_o:-f mp4" in command
+    assert "--abort-on-unavailable-fragments" in command
     assert "--merge-output-format" not in command
     with pytest.raises(RuntimeError, match="exceeded 3 bytes"):
         YtDlpClient().download_silent_video(
@@ -436,6 +441,34 @@ def test_silent_video_download_takes_the_picture_alone_within_a_size_cap(
             timeout_seconds=600,
         )
     assert not (tmp_path / "large.mp4").exists()
+
+
+def test_a_silent_range_that_stays_cut_short_fails(monkeypatch, tmp_path) -> None:
+    path = tmp_path / "video.mp4"
+    runs = []
+
+    def fake_run(_command, **_options):
+        runs.append(path.exists())
+        path.write_bytes(b"video")
+        return SimpleNamespace(returncode=0, stderr="")
+
+    monkeypatch.setattr("youtube_toolkit.youtube.client.subprocess.run", fake_run)
+    monkeypatch.setattr(
+        "youtube_toolkit.ffmpeg_utils.stream_seconds", lambda _path: {"video": 6.0}
+    )
+    monkeypatch.setattr("youtube_toolkit.execution.time.sleep", lambda _seconds: None)
+
+    with pytest.raises(RuntimeError, match="holds 6 of 30 seconds of video"):
+        YtDlpClient().download_silent_video(
+            {"id": VIDEO_ID},
+            path,
+            height=720,
+            section=(60.0, 90.0),
+            max_bytes=None,
+            timeout_seconds=600,
+        )
+    assert runs == [False, False, False]
+    assert not path.exists()
 
 
 @pytest.mark.parametrize(

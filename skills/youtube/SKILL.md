@@ -5,7 +5,7 @@ description: Use the YouTube toolkit to search videos, list channel uploads, sea
 
 # YouTube
 
-Run the installed `youtube` CLI from the task's directory; it saves what it fetches under `.youtube-toolkit/` there, which Git ignores. To test changes to the toolkit itself, run `uv run youtube` in its checkout. Commands print JSON to stdout, except `doctor`; stderr gets errors and `youtube:` lines naming each step as it starts. `youtube` commands share one limit on how many YouTube lookups run at once, so starting many together makes them wait for their turn, saying so on stderr, rather than finish sooner; give one `search` several queries instead of running a search per query.
+Run the installed `youtube` CLI from the task's directory; it saves what it fetches under `.youtube-toolkit/` there, which Git ignores. To test changes to the toolkit itself, run `uv run youtube` in its checkout. Commands print JSON to stdout, except `doctor`; stderr gets errors and `youtube:` lines naming each step as it starts or warning that lookups failed and a search may be missing videos. `youtube` commands share one limit on how many YouTube lookups run at once, so starting many together makes them wait for their turn, saying so on stderr, rather than finish sooner; give one `search` several queries instead of running a search per query.
 
 Pass a video as its 11-character ID or any YouTube URL, and always quote URLs: zsh rejects an unquoted `?`, and any shell cuts the command at `&`. An ID starting with `-` reads as an option, so pass it as a URL.
 
@@ -55,7 +55,7 @@ youtube video URL_OR_ID --transcript --timestamps
 
 | Option | Required | Default | What it does |
 | --- | --- | --- | --- |
-| `--transcript` | Optional | Off | Saves the transcript as Markdown, the video's facts over one sentence per line under `##` chapter titles when the video has them, and gives its `path`, `characters`, `language`, and `source`. It prefers manual subtitles, then automatic captions, never machine translations, and falls back to speech-to-text, when configured, if there are none. |
+| `--transcript` | Optional | Off | Saves the transcript as Markdown, the video's facts over one sentence per line under `##` chapter titles when the video has them, and gives its `path`, `characters`, `language`, and `source`. It prefers manual subtitles, then automatic captions, never machine translations, and falls back to speech-to-text, when configured, if there are none. A speech-to-text transcript that ends over a minute before the video says so under `warnings`, and so does its summary. |
 | `--timestamps` | Optional | Off: one sentence per line | Starts each caption line with its time, such as `[00:01:15]`. |
 | `--stt` | Optional | Off: captions first | Transcribes the audio even when captions exist, for when the captions are poor; it takes longer and fails if speech-to-text is not set up. |
 | `--refine` | Optional | Off | Cleans up recognition errors and filler words. |
@@ -112,7 +112,7 @@ youtube video URL_OR_ID --download frames --at 1:15 4:02
 
 | Option | Required | Default | What it does |
 | --- | --- | --- | --- |
-| `--download [video\|audio\|frames\|keyframes]` | Optional | Off; `video` when left out | Saves the video with its sound as an mp4, the sound alone as an m4a, a folder of JPEGs with one frame per visible change, or a folder of every keyframe, named for the title, channel, video quality, kind, and range in the working directory; `download` holds the file or folder `path`, its `bytes` or number of `frames`, and `reused` when an earlier download of the same request came back instead. Frames are named by their time in the video, such as `00h01m02.812s.jpg`, so they list in time order. |
+| `--download [video\|audio\|frames\|keyframes]` | Optional | Off; `video` when left out | Saves the video with its sound as an mp4, the sound alone as an m4a, a folder of JPEGs with one frame per visible change, or a folder of every keyframe, named for the title, channel, video quality, kind, and range in the working directory; `download` holds the file or folder `path`, its `bytes` or number of `frames`, and `reused` when an earlier download of the same request came back instead; a range missing part of its picture or sound is downloaded again. Frames are named by their time in the video, such as `00h01m02.812s.jpg`, so they list in time order. |
 | `--quality 360p\|480p\|720p\|1080p\|1440p\|2160p\|4320p` | Optional | 1080p | Caps the video's resolution and sets the frames' size; the sound is the same at every level. The video is VP9, which QuickTime may not open. |
 | `--at TIME ...` | Optional | Off | With `--download frames`, saves the first frame at or after each time, keyframe or not, as its own JPEG named for the time instead of a folder; `download` is then a list with a `path` and `reused` per time. |
 | `--start TIME` | Optional | The beginning | Keeps the video from this time, as seconds, `MM:SS`, or `HH:MM:SS`, with a fraction if needed such as `1:15.25`; a video opens on the first frame at or after it. |
@@ -180,7 +180,7 @@ youtube channel @OpenAI --days 7
 | --- | --- | --- | --- |
 | `CHANNEL` | Required |  | Lists this channel's recent uploads; a URL, handle, or channel ID. |
 | `--last N` | Optional | 10 | Returns the latest N uploads. |
-| `--days N` | Optional | Off | Returns every upload from the last N days instead, and `--last` no longer caps the result. |
+| `--days N` | Optional | Off | Returns every upload from the last N days instead, and `--last` no longer caps the result. Uploads whose lookup fails are left out, counted under `warnings` with the first reason. |
 
 ## Setup
 

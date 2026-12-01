@@ -219,7 +219,7 @@ def test_comments_search_saves_matches_and_records_the_full_sample(
     assert "--no-playlist" in command
     assert "--write-comments" in command
     assert command[command.index("--extractor-args") + 1] == (
-        f"youtube:comment_sort=top;max_comments={limit},all,0,0,1;player_skip=js"
+        f"youtube:raise_incomplete_data;comment_sort=top;max_comments={limit},all,0,0,1;player_skip=js"
     )
     [record_path] = (tmp_path / ".youtube-toolkit/records/comments").glob("*.json")
     assert json.loads(record_path.read_text(encoding="utf-8")) == {
@@ -483,6 +483,47 @@ def test_a_speech_to_text_transcript_names_the_model_that_transcribed_it(
     assert (
         "Transcript source: speech-to-text  \nTranscribed by: grok-voice-transcribe-2.0\n"
         in path.read_text(encoding="utf-8")
+    )
+
+
+@pytest.mark.parametrize(
+    ("source", "end", "warned"),
+    [
+        ("speech-to-text", 100.0, True),
+        ("speech-to-text", 270.0, False),
+        ("automatic_captions", 100.0, False),
+    ],
+)
+def test_speech_to_text_that_ends_long_before_the_video_warns(
+    capsys, monkeypatch, tmp_path, metadata_calls, source, end, warned
+) -> None:
+    document = TranscriptDocument(
+        metadata=VideoMetadata(
+            video_id="JpSHyEIZ_bo",
+            url="https://www.youtube.com/watch?v=JpSHyEIZ_bo",
+            duration_seconds=300,
+        ),
+        language="en",
+        source=source,
+        segments=[TranscriptSegment(0.0, end, "First sentence.")],
+    )
+    monkeypatch.setattr(
+        commands,
+        "fetch_transcript",
+        lambda _video_ref, **_options: Cached(
+            document, True, tmp_path / "original_fallback.json"
+        ),
+    )
+
+    assert main(["video", "JpSHyEIZ_bo", "--transcript"]) == 0
+
+    transcript = json.loads(capsys.readouterr().out)["transcript"]
+    assert (
+        any(
+            "ends at 100 of 300 seconds" in warning
+            for warning in transcript.get("warnings", [])
+        )
+        is warned
     )
 
 
@@ -759,8 +800,12 @@ def test_a_range_of_sound_downloads_alone_and_stops_at_the_videos_end(
 
 
 def test_an_earlier_download_comes_back_reused_unless_fresh(
-    capsys, tmp_path, downloads
+    monkeypatch, capsys, tmp_path, downloads
 ) -> None:
+    monkeypatch.setattr(
+        "youtube_toolkit.ffmpeg_utils.stream_seconds",
+        lambda _path: {"video": 60.0, "audio": 60.0},
+    )
     earlier = (
         tmp_path / "Ray_tracing_Example_Channel_720p_00h01m00.000s_00h02m00.000s.mp4"
     )
@@ -786,6 +831,36 @@ def test_an_earlier_download_comes_back_reused_unless_fresh(
     assert downloads[-1][2]["overwrite"] is True
 
 
+@pytest.mark.parametrize(
+    ("kind", "name", "held"),
+    [
+        ("video", "1080p_00h01m00.000s_00h02m00.000s.mp4", {"video": 60.0}),
+        (
+            "video",
+            "1080p_00h01m00.000s_00h02m00.000s.mp4",
+            {"video": 60.0, "audio": 12.0},
+        ),
+        ("audio", "00h01m00.000s_00h02m00.000s.m4a", {}),
+    ],
+)
+def test_an_earlier_range_missing_part_of_a_stream_downloads_again(
+    monkeypatch, capsys, tmp_path, downloads, kind, name, held
+) -> None:
+    earlier = tmp_path / f"Ray_tracing_Example_Channel_{name}"
+    earlier.write_bytes(b"earlier")
+    monkeypatch.setattr(
+        "youtube_toolkit.ffmpeg_utils.stream_seconds", lambda _path: held
+    )
+    arguments = ["--download", kind, "--start", "1:00", "--end", "2:00"]
+
+    assert main(["video", "JpSHyEIZ_bo", *arguments]) == 0
+
+    assert json.loads(capsys.readouterr().out)["download"]["reused"] is False
+    [(_, path, options)] = downloads
+    assert path == earlier
+    assert options["overwrite"] is True
+
+
 def test_a_range_downloads_in_bounded_requests_youtube_does_not_throttle(
     monkeypatch, tmp_path
 ) -> None:
@@ -797,6 +872,10 @@ def test_a_range_downloads_in_bounded_requests_youtube_does_not_throttle(
         return SimpleNamespace(returncode=0, stderr="")
 
     monkeypatch.setattr("youtube_toolkit.youtube.client.subprocess.run", fake_run)
+    monkeypatch.setattr(
+        "youtube_toolkit.ffmpeg_utils.stream_seconds",
+        lambda _path: {"video": 75.0, "audio": 75.0},
+    )
 
     YtDlpClient().download_media(
         {"id": "JpSHyEIZ_bo"},
@@ -812,6 +891,49 @@ def test_a_range_downloads_in_bounded_requests_youtube_does_not_throttle(
     assert command[command.index("--downloader-args") + 1].startswith(
         "ffmpeg_i:-request_size "
     )
+
+
+@pytest.mark.parametrize(
+    ("height", "broken"),
+    [
+        (1080, {"video": 75.0}),
+        (1080, {"video": 75.0, "audio": 20.0}),
+        (1080, {"video": 20.0, "audio": 75.0}),
+        (None, {}),
+    ],
+)
+def test_a_range_missing_part_of_a_stream_downloads_again(
+    monkeypatch, tmp_path, height, broken
+) -> None:
+    path = tmp_path / "clip.mp4"
+    whole = {"video": 74.2, "audio": 75.0}
+    measured = iter([broken, whole, broken, broken, broken])
+
+    def fake_run(command, **_options):
+        path.write_bytes(b"media")
+        return SimpleNamespace(returncode=0, stderr="")
+
+    monkeypatch.setattr("youtube_toolkit.youtube.client.subprocess.run", fake_run)
+    monkeypatch.setattr(
+        "youtube_toolkit.ffmpeg_utils.stream_seconds", lambda _path: next(measured)
+    )
+    monkeypatch.setattr("youtube_toolkit.execution.time.sleep", lambda _seconds: None)
+
+    def download_range() -> None:
+        YtDlpClient().download_media(
+            {"id": "JpSHyEIZ_bo"},
+            path,
+            height=height,
+            section=(75.0, 150.0),
+            overwrite=False,
+            timeout_seconds=600,
+        )
+
+    download_range()
+    assert path.exists()
+    with pytest.raises(RuntimeError, match="of 75 seconds of"):
+        download_range()
+    assert not path.exists()
 
 
 @pytest.mark.parametrize(
@@ -976,6 +1098,9 @@ def test_clips_download_in_one_run_from_fetched_metadata_and_come_back_in_order(
         return SimpleNamespace(returncode=0, stderr="")
 
     monkeypatch.setattr("youtube_toolkit.youtube.client.subprocess.run", fake_run)
+    monkeypatch.setattr(
+        "youtube_toolkit.ffmpeg_utils.stream_seconds", lambda _path: {"video": 1.0}
+    )
 
     clips = YtDlpClient().download_silent_clips(
         metadata,
@@ -988,9 +1113,39 @@ def test_clips_download_in_one_run_from_fetched_metadata_and_come_back_in_order(
     assert clips == [tmp_path / "10.mp4", tmp_path / "75.mp4"]
     [(command, stdin)] = calls
     assert command.count("--download-sections") == 2
-    assert command.count("--downloader-args") == 1
+    assert "ffmpeg_o:-f mp4" in command
     assert command[-2:] == ["--load-info-json", "-"]
     assert json.loads(stdin) == metadata
+
+
+def test_a_clip_without_a_picture_downloads_again(monkeypatch, tmp_path) -> None:
+    clip = tmp_path / "10.mp4"
+    measured = iter([{}, {"video": 1.0}])
+    runs = []
+
+    def fake_run(command, **_options):
+        runs.append(clip.exists())
+        clip.write_bytes(b"clip")
+        with Path(command[command.index("--print-to-file") + 2]).open("a") as saved:
+            saved.write(f"10 {clip}\n")
+        return SimpleNamespace(returncode=0, stderr="")
+
+    monkeypatch.setattr("youtube_toolkit.youtube.client.subprocess.run", fake_run)
+    monkeypatch.setattr(
+        "youtube_toolkit.ffmpeg_utils.stream_seconds", lambda _path: next(measured)
+    )
+    monkeypatch.setattr("youtube_toolkit.execution.time.sleep", lambda _seconds: None)
+
+    clips = YtDlpClient().download_silent_clips(
+        {"id": "JpSHyEIZ_bo"},
+        tmp_path,
+        height=720,
+        sections=[(10.0, 11.0)],
+        timeout_seconds=600,
+    )
+
+    assert clips == [clip]
+    assert runs == [False, False]
 
 
 @pytest.mark.parametrize(("flags", "language"), [([], "en"), (["ja"], "ja")])
