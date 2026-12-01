@@ -19,6 +19,7 @@ from ..artifacts import write_record
 from ..execution import PROGRESS_PREFIX, machine_slot, retry_transient, step
 from ..ffmpeg_utils import range_fault
 from ..identity import VideoRef, normalize_youtube_url, require_video_id
+from .pieces import PieceStream, open_stream
 
 SEARCH_SORT_PARAMS = {
     "relevance": "EgIQAQ==",  # videos only
@@ -290,6 +291,32 @@ class YtDlpClient:
         if max_bytes is not None and path.stat().st_size > max_bytes:
             path.unlink()
             raise RuntimeError(f"yt-dlp video download exceeded {max_bytes} bytes")
+
+    def picture_stream(self, metadata: dict[str, Any], *, height: int) -> PieceStream:
+        """The stream that `download_silent_clips` takes its picture from, to read piece by piece; one that cannot be read so raises UnreadableStream."""
+        step("finding the %dp picture's pieces", height)
+        picked = _run(
+            [
+                *YTDLP_COMMAND,
+                "--quiet",
+                "--no-warnings",
+                *_video_format_arguments(height, sound=False),
+                "--print",
+                "%(format_id)s",
+                "--load-info-json",
+                "-",
+            ],
+            action="format choice",
+            timeout_seconds=YTDLP_REQUEST_TIMEOUT_SECONDS,
+            stdin=json.dumps(metadata),
+        ).stdout.strip()
+        return open_stream(
+            next(
+                stream_format
+                for stream_format in metadata["formats"]
+                if stream_format["format_id"] == picked
+            )
+        )
 
     def download_silent_clips(
         self,

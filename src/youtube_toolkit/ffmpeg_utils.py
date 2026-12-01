@@ -1,10 +1,12 @@
-"""Decode video keyframes or single frames into RGB arrays and audio into mono PCM, and judge whether a cut range arrived whole, through bounded FFmpeg subprocesses.
+"""Decode video keyframes or the frames at given times into RGB arrays and audio into mono PCM, and judge whether a cut range arrived whole, through bounded FFmpeg subprocesses.
 
 NumPy loads only when decoding is requested, keeping imports usable without the optional media dependencies.
 """
 
 from __future__ import annotations
 
+from bisect import bisect_left
+from collections.abc import Sequence
 import json
 import os
 from pathlib import Path
@@ -20,6 +22,8 @@ FFMPEG_TIMEOUT_SECONDS = 10 * 60
 FFMPEG_THREADS = min(4, os.process_cpu_count() or 1)
 # showinfo logs one line per frame: `[Parsed_showinfo_0 @ ADDRESS] n:N pts:PTS pts_time:SECONDS ...` → `SECONDS`.
 SHOWINFO_PTS_TIME = re.compile(rb"Parsed_showinfo[^\n]*?pts_time:\s*(-?[0-9.]+)")
+# showinfo prints times to the microsecond, so one can print just before the frame's own.
+SHOWINFO_ROUNDING_SECONDS = 1e-6
 SAMPLE_RATE = 16_000
 # YouTube gives a video's length in whole seconds, so a range that runs to the end can come out up to a second short.
 RANGE_SHORTFALL_SECONDS = 1.0
@@ -51,7 +55,7 @@ def decode_keyframes(
     Timestamps are absolute seconds read from FFmpeg's showinfo log.
     A timestamp count that disagrees with the decoded frames raises ValueError.
     """
-    completed = _run_video_ffmpeg(
+    frames, log = _decode(
         ffmpeg_path,
         [
             "-nostats",
@@ -73,19 +77,15 @@ def decode_keyframes(
             f"showinfo,{_frame_filter(width, height)}",
             "-fps_mode",
             "passthrough",
-            "-f",
-            "rawvideo",
-            "-pix_fmt",
-            "rgb24",
-            "-",
         ],
+        width=width,
+        height=height,
         loglevel="info",
     )
-    frames = _rgb_frames(completed.stdout, width, height)
     # showinfo also logs the first keyframe past the window, which -t then drops from the output.
     times = [
         start + offset
-        for offset in map(float, SHOWINFO_PTS_TIME.findall(completed.stderr))
+        for offset in map(float, SHOWINFO_PTS_TIME.findall(log))
         if 0 <= offset < stop - start
     ]
     if len(times) != len(frames):
@@ -99,7 +99,7 @@ def decode_frame(
     video_path: Path, timestamp: float, ffmpeg_path: str, *, width: int, height: int
 ) -> np.ndarray:
     """The frame at a keyframe's timestamp, or the next frame when float rounding puts the seek just past it."""
-    completed = _run_video_ffmpeg(
+    frames, _ = _decode(
         ffmpeg_path,
         [
             "-nostats",
@@ -112,25 +112,89 @@ def decode_frame(
             "1",
             "-vf",
             _frame_filter(width, height),
-            "-f",
-            "rawvideo",
-            "-pix_fmt",
-            "rgb24",
-            "-",
         ],
+        width=width,
+        height=height,
     )
-    return _rgb_frames(completed.stdout, width, height)[0]
+    return frames[0]
+
+
+def decode_frames_after(
+    video_path: Path,
+    timestamps: Sequence[float],
+    ffmpeg_path: str,
+    *,
+    width: int,
+    height: int,
+) -> dict[float, np.ndarray]:
+    """The first frame at or after each timestamp as the file itself counts, which need not be from zero, leaving out a timestamp the file ends before.
+
+    One pass decodes them all; the frames come back together, so the caller bounds their memory by how many it asks for.
+    """
+    # A frame is the first at or after a timestamp when the frame before it is earlier; the file's first frame has none before it.
+    selected = "+".join(
+        f"gte(t\\,{timestamp:.6f})*(isnan(prev_t)+lt(prev_t\\,{timestamp:.6f}))"
+        for timestamp in timestamps
+    )
+    frames, log = _decode(
+        ffmpeg_path,
+        [
+            "-nostats",
+            "-threads",
+            str(FFMPEG_THREADS),
+            "-filter_threads",
+            "1",
+            "-y",
+            "-copyts",
+            "-i",
+            str(video_path),
+            "-vf",
+            f"select={selected},showinfo,{_frame_filter(width, height)}",
+            "-fps_mode",
+            "passthrough",
+            "-frames:v",
+            str(len(timestamps)),
+        ],
+        width=width,
+        height=height,
+        loglevel="info",
+    )
+    times = list(map(float, SHOWINFO_PTS_TIME.findall(log)))
+    if len(times) != len(frames):
+        raise ValueError(
+            f"FFmpeg reported {len(times)} timestamps for {len(frames)} frames"
+        )
+    # Timestamps closer together than the frames share one.
+    indexes = {
+        timestamp: bisect_left(times, timestamp - SHOWINFO_ROUNDING_SECONDS)
+        for timestamp in timestamps
+    }
+    return {
+        timestamp: frames[index]
+        for timestamp, index in indexes.items()
+        if index < len(frames)
+    }
 
 
 def _frame_filter(width: int, height: int) -> str:
     return f"scale={width}:{height}:force_original_aspect_ratio=decrease:flags=lanczos,pad={width}:{height}:(ow-iw)/2:(oh-ih)/2:color=black"
 
 
-def _run_video_ffmpeg(
-    ffmpeg_path: str, arguments: list[str], *, loglevel: str = "error"
-) -> subprocess.CompletedProcess[bytes]:
+def _decode(
+    ffmpeg_path: str,
+    arguments: list[str],
+    *,
+    width: int,
+    height: int,
+    loglevel: str = "error",
+) -> tuple[np.ndarray, bytes]:
+    """The RGB frames and FFmpeg's log; `arguments` scales them to the size."""
     try:
-        return run_ffmpeg(ffmpeg_path, arguments, loglevel=loglevel)
+        completed = run_ffmpeg(
+            ffmpeg_path,
+            [*arguments, "-f", "rawvideo", "-pix_fmt", "rgb24", "-"],
+            loglevel=loglevel,
+        )
     except subprocess.CalledProcessError as error:
         # Info-level keyframe runs log every frame, and FFmpeg reports the failure in the final lines.
         lines = error.stderr.decode(errors="replace").strip().splitlines()
@@ -145,6 +209,7 @@ def _run_video_ffmpeg(
         raise RuntimeError(
             f"Could not start FFmpeg vision processing: {error}"
         ) from error
+    return _rgb_frames(completed.stdout, width, height), completed.stderr
 
 
 def _rgb_frames(output: bytes, width: int, height: int) -> np.ndarray:

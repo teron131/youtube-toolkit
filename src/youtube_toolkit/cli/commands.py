@@ -18,6 +18,7 @@ from ..download import (
     MediaDownload,
     download_frames,
     download_frames_at,
+    download_frames_every,
     download_media,
 )
 from ..execution import step
@@ -67,7 +68,7 @@ PART_OPTIONS = {
     ("transcript",): ("timestamps", "refine"),
     ("transcript", "summary"): ("stt", "translate"),
     ("vision",): tuple(VISION_OPTIONS),
-    ("download",): ("quality", "at"),
+    ("download",): ("quality", "at", "every"),
     ("download", "vision"): ("start", "end"),
     ("comments",): ("comment_limit",),
     ("transcript", "summary", "vision", "download"): ("fresh",),
@@ -76,6 +77,7 @@ PART_OPTIONS = {
 DOWNLOAD_KIND_OPTIONS = {
     "quality": ("video", "frames", "keyframes"),
     "at": ("frames",),
+    "every": ("frames",),
 }
 
 
@@ -95,8 +97,12 @@ def check_video_options(args: argparse.Namespace) -> None:
             )
     if args.at is not None and (args.start is not None or args.end is not None):
         raise ValueError("--at gives its own times, so it cannot take --start or --end")
+    if args.at is not None and args.every is not None:
+        raise ValueError("--at and --every each choose the frames, so use one of them")
     for time in [args.start, args.end, *(args.at or [])]:
         parse_duration(time)
+    if args.every is not None and parse_duration(args.every) == 0:
+        raise ValueError("--every must be longer than 0 seconds")
 
 
 def any_of(names: list[str]) -> str:
@@ -202,6 +208,16 @@ def video(args: argparse.Namespace) -> dict[str, Any]:
             payload(),
             [parse_duration(time) for time in args.at],
             quality=quality,
+            fresh=fresh,
+            client=client,
+        )
+    elif args.every is not None:
+        download = download_frames_every(
+            payload(),
+            parse_duration(args.every),
+            quality=quality,
+            start=start,
+            end=end,
             fresh=fresh,
             client=client,
         )

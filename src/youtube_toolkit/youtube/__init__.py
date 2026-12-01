@@ -19,6 +19,7 @@ from .client import (
     media_streams,
 )
 from .comments import DEFAULT_COMMENT_LIMIT, MAX_COMMENT_LIMIT, search_comments
+from .pieces import PieceStream, UnreadableStream
 
 __all__ = [
     "DEFAULT_COMMENT_LIMIT",
@@ -28,6 +29,8 @@ __all__ = [
     "YTDLP_DOWNLOAD_TIMEOUT_SECONDS",
     "CaptionTranscriptUnavailable",
     "ChannelOptions",
+    "PieceStream",
+    "UnreadableStream",
     "YtDlpClient",
     "cutoff_date_for_days",
     "extract_sponsorblock_intervals",

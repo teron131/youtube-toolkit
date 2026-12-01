@@ -184,6 +184,11 @@ def _add_video_command(subparsers: argparse._SubParsersAction) -> None:
         metavar="TIME",
         help="With --download frames, save the first frame at or after each TIME, keyframe or not, as its own JPEG named by its time, instead of a folder",
     )
+    download.add_argument(
+        "--every",
+        metavar="TIME",
+        help="With --download frames, save the first frame at or after every TIME, such as 10 or 0.5 seconds, from --start to --end, keyframe or not, as a folder of JPEGs named by time; a rerun fetches only the frames that are missing or no longer full size",
+    )
     span = video_parser.add_argument_group("range")
     span.add_argument(
         "--start",

@@ -16,7 +16,7 @@ youtube video URL_OR_ID
         [--transcript [--timestamps] [--refine] [--stt] [--translate [LANGUAGE]]]
         [--summary [LANGUAGE] [--stt] [--translate [LANGUAGE]]]
         [--vision [--max-frames N] [--rows N] [--columns N] [--resolution 360p|540p|720p] [--no-timestamp-annotation] [--min-gap SECONDS] [--min-similarity COSINE] [--local-only] [--no-auto-clean] [--start TIME] [--end TIME]]
-        [--download [video|audio|frames|keyframes] [--quality 360p|480p|720p|1080p|1440p|2160p|4320p] [--at TIME ...] [--start TIME] [--end TIME]]
+        [--download [video|audio|frames|keyframes] [--quality 360p|480p|720p|1080p|1440p|2160p|4320p] [--at TIME ... | --every TIME] [--start TIME] [--end TIME]]
         [--comments [QUERY] [--comment-limit N]]
         [--metadata]
         [--fresh]
@@ -108,6 +108,7 @@ youtube video URL_OR_ID --download
 youtube video URL_OR_ID --download audio --start 1:15 --end 2:30
 youtube video URL_OR_ID --download frames --start 10:00 --end 15:00
 youtube video URL_OR_ID --download frames --at 1:15 4:02
+youtube video URL_OR_ID --download frames --every 10 --start 1:00:00 --end 2:00:00 --quality 360p
 ```
 
 | Option | Required | Default | What it does |
@@ -115,12 +116,15 @@ youtube video URL_OR_ID --download frames --at 1:15 4:02
 | `--download [video\|audio\|frames\|keyframes]` | Optional | Off; `video` when left out | Saves the video with its sound as an mp4, the sound alone as an m4a, a folder of JPEGs with one frame per visible change, or a folder of every keyframe, named for the title, channel, video quality, kind, and range in the working directory; `download` holds the file or folder `path`, its `bytes` or number of `frames`, and `reused` when an earlier download of the same request came back instead; a range missing part of its picture or sound is downloaded again. Frames are named by their time in the video, such as `00h01m02.812s.jpg`, so they list in time order. |
 | `--quality 360p\|480p\|720p\|1080p\|1440p\|2160p\|4320p` | Optional | 1080p | Caps the video's resolution and sets the frames' size; the sound is the same at every level. The video is VP9, which QuickTime may not open. |
 | `--at TIME ...` | Optional | Off | With `--download frames`, saves the first frame at or after each time, keyframe or not, as its own JPEG named for the time instead of a folder; `download` is then a list with a `path` and `reused` per time. |
+| `--every TIME` | Optional | Off | With `--download frames`, saves the first frame at or after every TIME, such as `10` or `0.5` seconds, from `--start` to `--end`, up to 3600 of them, as a folder of JPEGs named by time; a rerun fetches only the frames that are missing or no longer full size. |
 | `--start TIME` | Optional | The beginning | Keeps the video from this time, as seconds, `MM:SS`, or `HH:MM:SS`, with a fraction if needed such as `1:15.25`; a video opens on the first frame at or after it. |
 | `--end TIME` | Optional | The end | Keeps the video up to this time. |
 
 Use it when the user wants the file itself, or to hand a video or its sound to another tool, such as a model that watches video: 360p or 480p uploads much faster and loses little for a model. For a source to edit, take the tallest quality the video has, even for a 1080p result, since YouTube gives its taller streams several times the bits; a 4K hour runs to about 10 GB, so fetch only the ranges you will use. With `--start` and `--end`, only that range is fetched, so take the times from the transcript to clip one moment. With `--vision`, a video downloaded at 720p or more over the same range is where the screenshots are picked from, so the video downloads once.
 
 To look through a video yourself, download its frames rather than `--vision`'s curated screenshots: `frames` keeps every visible change at full quality with no model involved, `keyframes` keeps every keyframe, blank and repeated ones included, and `--at` fetches the frames at times the transcript points to in seconds, without downloading the rest. Match frame names to transcript timestamps to see what was on screen as something was said.
+
+To find a moment in a long video, scan it with `--every` at a low quality, then scan closer around what you found, and download the range once its times are known. Crop and tile the frames yourself, such as to a score bar sixty to a sheet, and always into new files outside the frames folder: the full frames stay as they were, so a wrong box costs another crop and no download. Treat a downloaded video the same way, since cropping over it loses the rest of the picture until `--fresh` downloads it again.
 
 ### Comments
 

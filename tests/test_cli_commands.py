@@ -5,6 +5,7 @@ from dataclasses import replace
 import json
 import os
 from pathlib import Path
+from threading import Event
 from types import SimpleNamespace
 from typing import Any
 import warnings
@@ -26,7 +27,7 @@ from youtube_toolkit.schemas import (
     VideoMetadata,
 )
 from youtube_toolkit.search.request import ChannelTarget, SearchRequest
-from youtube_toolkit.youtube import YtDlpClient
+from youtube_toolkit.youtube import PieceStream, UnreadableStream, YtDlpClient
 
 VIDEOS = Path(".youtube-toolkit/videos")
 
@@ -702,6 +703,19 @@ def test_video_summary_alone_gives_only_the_summary(
         ),
         (["--start", "1:00"], "--start requires --download or --vision"),
         (["--at", "1:00"], "--at requires --download"),
+        (["--every", "10"], "--every requires --download"),
+        (
+            ["--download", "keyframes", "--every", "10"],
+            "--every applies only to --download frames",
+        ),
+        (
+            ["--download", "frames", "--every", "10", "--at", "1:00"],
+            "--at and --every each choose the frames",
+        ),
+        (
+            ["--download", "frames", "--every", "0"],
+            "--every must be longer than 0 seconds",
+        ),
         (["--download", "keyframes", "--at", "1:00"], "only to --download frames"),
         (["--download", "frames", "--at", "1:00", "--end", "2:00"], "--start or --end"),
         (["--download", "--start", "1::30"], "Invalid duration: 1::30"),
@@ -744,6 +758,9 @@ def downloads(monkeypatch):
         def download_silent_video(self, metadata, path, **options):
             calls.append((metadata, path, options))
             path.write_bytes(b"video")
+
+        def picture_stream(self, _metadata, *, height):
+            raise UnreadableStream("no index")
 
         def download_silent_clips(self, metadata, directory, **options):
             calls.append((metadata, directory, options))
@@ -1041,7 +1058,8 @@ def test_frames_at_given_times_download_together_and_come_back_when_present(
     monkeypatch, capsys, tmp_path, downloads
 ) -> None:
     earlier = tmp_path / "Ray_tracing_Example_Channel_360p_00h01m15.000s.jpg"
-    earlier.write_bytes(b"earlier")
+    Image.new("RGB", (640, 360), "red").save(earlier)
+    earlier_bytes = earlier.read_bytes()
     monkeypatch.setattr(commands, "require_vision", lambda: None)
     monkeypatch.setattr(
         download,
@@ -1079,9 +1097,206 @@ def test_frames_at_given_times_download_together_and_come_back_when_present(
     assert options["height"] == 360
     with Image.open(results[0]["path"]) as image:
         assert image.size == (640, 360)
-    assert earlier.read_bytes() == b"earlier"
+    assert earlier.read_bytes() == earlier_bytes
     assert main(["video", "JpSHyEIZ_bo", "--download", "frames", "--at", "5:00"]) == 1
     assert "Frame time 300 seconds is outside the video" in capsys.readouterr().err
+
+
+@pytest.fixture
+def pieces_read(monkeypatch, downloads):
+    """The pieces read, in order, of a stream of three pieces whose frames, a second apart and ten shades lighter each, end at 14 seconds."""
+    read = []
+
+    class Stream(PieceStream):
+        def read(self, piece: int) -> bytes:
+            read.append(piece)
+            return str(piece).encode()
+
+    stream = Stream("", {}, b"", [0.0, 5.0, 10.0], [0, 1, 2, 3])
+    frames = {"0": range(5), "1": range(5, 10), "2": range(10, 15)}
+
+    def decode(path, times, _ffmpeg_path, *, width, height):
+        first = {
+            time: next((at for at in frames[path.read_text()] if at >= time), None)
+            for time in times
+        }
+        return {
+            time: np.full((height, width, 3), at * 10, np.uint8)
+            for time, at in first.items()
+            if at is not None
+        }
+
+    monkeypatch.setattr(download, "decode_frames_after", decode)
+    monkeypatch.setattr(
+        commands.YtDlpClient,
+        "picture_stream",
+        lambda _client, _metadata, *, height: stream,
+        raising=False,
+    )
+    return read
+
+
+def test_frames_at_given_times_come_from_the_pieces_that_hold_them(
+    capsys, downloads, pieces_read
+) -> None:
+    arguments = ["video", "JpSHyEIZ_bo", "--download", "frames", "--quality", "360p"]
+
+    assert main([*arguments, "--at", "0:01", "0:02", "0:04.5", "0:11"]) == 0
+
+    results = json.loads(capsys.readouterr().out)["download"]
+    shades = []
+    for result in results:
+        with Image.open(result["path"]) as image:
+            shades.append(int(np.asarray(image)[0, 0, 0]))
+    assert shades == [10, 20, 50, 110]
+    assert sorted(pieces_read) == [0, 1, 2]
+    assert downloads == []
+    assert main([*arguments, "--at", "0:14.5"]) == 1
+    assert "no frame at or after 14.5 seconds" in capsys.readouterr().err
+
+
+def test_frames_at_an_interval_are_fetched_again_only_once_missing_or_cropped(
+    capsys, tmp_path, pieces_read
+) -> None:
+    command = ["video", "JpSHyEIZ_bo", "--download", "frames", "--quality", "360p"]
+    command += ["--every", "2.5", "--start", "2", "--end", "20"]
+    folder = (
+        tmp_path
+        / "Ray_tracing_Example_Channel_360p_every2.5s_00h00m02.000s_00h00m20.000s"
+    )
+
+    def shades() -> dict[str, int]:
+        found = {}
+        for path in folder.glob("*.jpg"):
+            with Image.open(path) as image:
+                assert image.size == (640, 360)
+                found[path.stem] = int(np.asarray(image)[0, 0, 0])
+        return found
+
+    assert main(command) == 0
+
+    # The last frame is at 14 seconds, so 14.5 and the times after it have none.
+    result = {"path": str(folder), "frames": 5, "reused": False}
+    assert json.loads(capsys.readouterr().out)["download"] == result
+    saved = shades()
+    assert saved == {
+        "00h00m02.000s": 20,
+        "00h00m04.500s": 50,
+        "00h00m07.000s": 70,
+        "00h00m09.500s": 100,
+        "00h00m12.000s": 120,
+    }
+    (folder / "00h00m02.000s.jpg").unlink()
+    cropped = folder / "00h00m07.000s.jpg"
+    Image.new("RGB", (300, 42)).save(cropped)
+    crops = folder / "crops"
+    crops.mkdir()
+    pieces_read.clear()
+
+    assert main(command) == 0
+
+    assert json.loads(capsys.readouterr().out)["download"] == result
+    assert shades() == saved
+    assert crops.is_dir()
+    assert 1 in pieces_read
+    assert (
+        main([*command[:-6], "--every", "0.05", "--start", "0", "--end", "5:00"]) == 1
+    )
+    assert "6,000 frames, over the limit of 3,600" in capsys.readouterr().err
+
+
+def test_an_interval_refused_partway_keeps_its_frames_and_is_finished_by_a_rerun(
+    monkeypatch, capsys, tmp_path, pieces_read
+) -> None:
+    monkeypatch.setattr(download, "sleep", lambda _seconds: None)
+    readable = commands.YtDlpClient().picture_stream({}, height=360)
+    refusing = Event()
+    refusing.set()
+
+    class Refusing(PieceStream):
+        def read(self, piece: int) -> bytes:
+            if piece == 1 and refusing.is_set():
+                raise UnreadableStream("a stream request failed: HTTP Error 403")
+            return readable.read(piece)
+
+    stream = Refusing("", {}, b"", readable.starts, readable.offsets)
+    monkeypatch.setattr(
+        commands.YtDlpClient,
+        "picture_stream",
+        lambda _client, _metadata, *, height: stream,
+        raising=False,
+    )
+    command = ["video", "JpSHyEIZ_bo", "--download", "frames", "--quality", "360p"]
+    command += ["--every", "5", "--end", "15"]
+
+    assert main(command) == 1
+
+    assert "YouTube kept refusing" in capsys.readouterr().err
+    [folder] = tmp_path.glob("*_every5s_*")
+    # One frame to a piece, so the frames left are the pieces left.
+    left = [
+        piece
+        for piece, second in enumerate((0, 5, 10))
+        if not (folder / f"00h00m{second:02d}.000s.jpg").exists()
+    ]
+    assert 1 in left
+    pieces_read.clear()
+    refusing.clear()
+    assert main(command) == 0
+    assert json.loads(capsys.readouterr().out)["download"]["frames"] == 3
+    assert sorted(pieces_read) == left
+    pieces_read.clear()
+    assert main(command) == 0
+    assert json.loads(capsys.readouterr().out)["download"]["reused"]
+    assert pieces_read == []
+
+
+@pytest.mark.parametrize(
+    ("refusals", "clips"), [(1, []), (9, [(6.0, 7.0)])], ids=["once", "always"]
+)
+def test_refused_pieces_are_tried_again_and_then_downloaded_as_clips(
+    monkeypatch, capsys, tmp_path, downloads, refusals, clips
+) -> None:
+    attempts = []
+    other_requested = Event()
+
+    class Stream(PieceStream):
+        def read(self, piece: int) -> bytes:
+            if piece == 0:
+                other_requested.set()
+                return b"piece"
+            # A refusal holds back every piece not yet requested, so the other goes first.
+            other_requested.wait(timeout=10)
+            attempts.append(piece)
+            if len(attempts) <= refusals:
+                raise UnreadableStream("a stream request failed: HTTP Error 403")
+            return b"piece"
+
+    def decode(_clip, _time, _ffmpeg_path, *, width, height):
+        return np.zeros((height, width, 3), np.uint8)
+
+    def decode_all(path, times, ffmpeg_path, **size):
+        return {time: decode(path, time, ffmpeg_path, **size) for time in times}
+
+    monkeypatch.setattr(download, "decode_frames_after", decode_all)
+    monkeypatch.setattr(download, "decode_frame", decode)
+    monkeypatch.setattr(download, "sleep", lambda _seconds: None)
+    monkeypatch.setattr(
+        commands.YtDlpClient,
+        "picture_stream",
+        lambda _client, _metadata, *, height: Stream(
+            "", {}, b"", [0.0, 5.0], [0, 1, 2]
+        ),
+        raising=False,
+    )
+    arguments = ["--download", "frames", "--quality", "360p", "--at", "1", "6"]
+
+    assert main(["video", "JpSHyEIZ_bo", *arguments]) == 0
+
+    results = json.loads(capsys.readouterr().out)["download"]
+    assert all(Path(result["path"]).exists() for result in results)
+    assert [section for _, _, o in downloads for section in o["sections"]] == clips
+    assert attempts == [1, 1]
 
 
 def test_clips_download_in_one_run_from_fetched_metadata_and_come_back_in_order(
