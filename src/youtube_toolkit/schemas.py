@@ -27,7 +27,14 @@ class VideoMetadata:
     like_count: int | None = None
     description: str | None = None
     thumbnail: str | None = None
+    # The largest picture, None when the lookup lists no formats.
+    width: int | None = None
+    height: int | None = None
+    fps: float | None = None
+    tags: list[str] = field(default_factory=list)
     chapters: list[VideoChapter] = field(default_factory=list)
+    # Empty for a video with too few views for YouTube to say.
+    most_replayed: list[ReplayedSpan] = field(default_factory=list)
 
     @classmethod
     def from_yt_dlp(cls, metadata: dict[str, Any]) -> VideoMetadata:
@@ -49,19 +56,44 @@ class VideoMetadata:
             like_count=normalize_count(metadata.get("like_count")),
             description=normalize_text(metadata.get("description")),
             thumbnail=normalize_text(metadata.get("thumbnail")),
+            width=normalize_count(metadata.get("width")),
+            height=normalize_count(metadata.get("height")),
+            fps=normalize_number(metadata.get("fps")),
+            tags=list(metadata.get("tags") or []),
             chapters=[
                 VideoChapter.from_yt_dlp(chapter)
                 for chapter in metadata.get("chapters") or []
+            ],
+            most_replayed=[
+                ReplayedSpan(span["start_time"], span["end_time"], span["value"])
+                for span in metadata.get("heatmap") or []
             ],
         )
 
     @classmethod
     def from_dict(cls, saved: dict[str, Any]) -> VideoMetadata:
-        fields = {name: value for name, value in saved.items() if name != "chapters"}
+        fields = {
+            name: value
+            for name, value in saved.items()
+            if name not in ("chapters", "most_replayed")
+        }
         return cls(
             **fields,
             chapters=[VideoChapter(**chapter) for chapter in saved["chapters"]],
+            # Saved without it by toolkit 0.41.0 and earlier.
+            most_replayed=[
+                ReplayedSpan(**span) for span in saved.get("most_replayed", [])
+            ],
         )
+
+
+@dataclass(frozen=True, slots=True)
+class ReplayedSpan:
+    """`intensity` is how often the span is replayed against the video's most replayed one, which has 1; the opening is usually among the highest, since every viewer plays it."""
+
+    start_seconds: float
+    end_seconds: float
+    intensity: float
 
 
 @dataclass(frozen=True, slots=True)

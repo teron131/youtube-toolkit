@@ -121,8 +121,8 @@ def sample_vision(
     end: float | None = None,
     min_similarity: float | None = None,
     min_gap_seconds: float = DEFAULT_VISION_MIN_GAP_SECONDS,
-    local_only: bool = False,
-    auto_clean: bool = True,
+    local_models_only: bool = False,
+    keep_work_files: bool = False,
     metadata: dict[str, Any] | None = None,
     document: TranscriptDocument | None = None,
     fresh: bool = False,
@@ -132,14 +132,14 @@ def sample_vision(
 
     Routes in order: the decision model with DECISION_API_KEY, Gemini embeddings with EMBEDDING_API_KEY, the local embedding model when installed, then time slots.
     `start` and `end` in seconds limit the frames, and the speech they are ranked against, to that part of the video; an `end` past the video stops at its end.
-    local_only skips both APIs and speech-to-text, so the local model ranks against captions only.
+    local_models_only skips both APIs and speech-to-text, so the local model ranks against captions only.
     The transcript is fetched only when a model will rank and no document is given.
     Without captions it comes from speech-to-text, which ranks frames only when its route reports timing.
     min_similarity applies to embedding routes, and None means the cutoff tuned for the ranking model.
     max_frames limits the output, never the candidate search.
     video_path is a downloaded copy of the video from `start` to `end`, at least as tall as the screenshots, to pick from instead of downloading one; vision never deletes it.
     The picked frames are saved, and a later run whose picking options, range, ranking model, and toolkit version match lays them out again under its rows, columns, resolution, and timestamp annotation without downloading, fetching a transcript, or ranking, provided the saved frames are at least that resolution, and `reused` says so.
-    A given document plays no part in that match; fresh always picks afresh, and so does auto_clean=False, since it keeps the downloaded media; picking afresh replaces the saved picks and every layout of them.
+    A given document plays no part in that match; fresh always picks afresh, and so does keep_work_files, since the files come from picking; picking afresh replaces the saved picks and every layout of them.
     The result names `picks.json` and this layout's pages, with the frame count, route, and any warnings.
     """
     if not 1 <= max_frames <= MAX_VISION_FRAMES:
@@ -164,13 +164,13 @@ def sample_vision(
         raise ValueError(
             f"yt-dlp returned video {fetched_video_id} for requested video {video_id}"
         )
-    ranker = _ranker(local_only)
+    ranker = _ranker(local_models_only)
     decision = ranker if isinstance(ranker, DecisionConfig) else None
     pick_options = {
         "max_frames": max_frames,
         "min_similarity": min_similarity,
         "min_gap_seconds": min_gap_seconds,
-        "local_only": local_only,
+        "local_models_only": local_models_only,
         "start": start,
         "end": end,
         "ranking_model": _ranking_model(ranker),
@@ -186,7 +186,7 @@ def sample_vision(
         / "collages"
         / f"{rows}x{columns}_{resolution}{'' if timestamp_annotation else '_plain'}"
     )
-    saved = None if fresh or not auto_clean else _saved_picks(destination, height)
+    saved = None if fresh or keep_work_files else _saved_picks(destination, height)
     if saved is not None:
         try:
             frames = [
@@ -245,7 +245,7 @@ def sample_vision(
             try:
                 document = fetch_transcript(
                     video_ref,
-                    stt="never" if local_only else "fallback",
+                    stt="never" if local_models_only else "fallback",
                     client=client,
                     metadata=metadata,
                     fresh=fresh,
@@ -266,7 +266,7 @@ def sample_vision(
                     if document.timed
                     else f"Speech-to-text gave no timestamps; {fallback}."
                 )
-    elif not local_only:
+    elif not local_models_only:
         embedding_warning = "Set DECISION_API_KEY or EMBEDDING_API_KEY, or install youtube-toolkit[embeddings], for relevance ranking; using local frame selection."
     # Embedding routes match frames to timed speech, so without it they fall back to time slots; the decision model can judge a frame by its image alone.
     embedding = None
@@ -282,7 +282,7 @@ def sample_vision(
         shutil.rmtree(destination, ignore_errors=True)
         destination.mkdir(parents=True)
         with temporary_directory("vision-") as scratch:
-            work_dir = scratch if auto_clean else destination / "work"
+            work_dir = destination / "work" if keep_work_files else scratch
             work_dir.mkdir(exist_ok=True)
             if video_path is None:
                 video_path = work_dir / f"{video_id}.mp4"
@@ -415,9 +415,9 @@ def sample_vision(
     return _output(destination, result, collage_paths, reused=False)
 
 
-def _ranker(local_only: bool) -> _Ranker:
+def _ranker(local_models_only: bool) -> _Ranker:
     """The first route that is set up, in route order; None leaves time slots."""
-    if not local_only:
+    if not local_models_only:
         if decision := decision_config():
             return decision
         if gemini_key := gemini_embedding_key():

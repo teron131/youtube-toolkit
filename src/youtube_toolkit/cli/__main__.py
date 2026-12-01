@@ -5,8 +5,10 @@ from __future__ import annotations
 import io
 import json
 import sys
+from typing import Any
 
 from ..execution import shown_on_stderr
+from .commands import VideosFailed
 from .parser import build_parser
 
 
@@ -29,16 +31,23 @@ def main(argv: list[str] | None = None) -> int:
     # Agents read a silent command as hung and may rerun it, so each stage reports on stderr, leaving stdout to the result.
     with shown_on_stderr():
         try:
-            payload = args.handler(args)
-            if args.command == "doctor":
-                print(payload)
-            else:
-                json.dump(payload, sys.stdout, indent=2, ensure_ascii=False)
-                print()
+            _show(args.command, args.handler(args))
             return 0
+        except VideosFailed as exc:
+            _show(args.command, exc.results)
+            print(f"error: {exc}", file=sys.stderr)
+            return 1
         except (RuntimeError, ValueError, OSError) as exc:
             print(f"error: {exc}", file=sys.stderr)
             return 1
+
+
+def _show(command: str, payload: Any) -> None:
+    if command == "doctor":
+        print(payload)
+    else:
+        json.dump(payload, sys.stdout, indent=2, ensure_ascii=False)
+        print()
 
 
 if __name__ == "__main__":

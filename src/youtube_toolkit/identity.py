@@ -94,8 +94,13 @@ def normalize_youtube_url(video_ref: VideoRef) -> str:
 def require_video_id(video_ref: VideoRef) -> str:
     video_id = extract_video_id(video_ref)
     if video_id is None:
-        raise ValueError("Could not find a YouTube video ID")
+        raise ValueError(f"Could not find a YouTube video ID in {video_ref!r}")
     return video_id
+
+
+def parse_video_ids(video_refs: list[VideoRef]) -> list[str]:
+    """The distinct video IDs in the order given; every reference must be a video."""
+    return list(dict.fromkeys(map(require_video_id, video_refs)))
 
 
 def parse_channel_ref(channel_ref: ChannelRef) -> ChannelIdentity:

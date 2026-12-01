@@ -1,4 +1,4 @@
-"""Downloads to the working directory of a video, its sound, or its frames, whole or one time range, or single frames at given times or at regular intervals, named for the video's title and channel and handed back as they are when already there."""
+"""Downloads to the working directory of a video, its sound, or its frames, whole or one time range, or single frames at given times or at regular intervals, named for the video's title, channel, and ID and handed back as they are when already there."""
 
 from __future__ import annotations
 
@@ -185,7 +185,7 @@ def download_frames_at(
     fresh: bool,
     client: YtDlpClient,
 ) -> list[FrameDownload]:
-    """Save the first frame at or after each time in seconds, keyframe or not, as a JPEG at the quality's size named like a video download with the time for its range (`TITLE_CHANNEL_720p_00h01m15.000s.jpg`), one result per distinct time in the order given.
+    """Save the first frame at or after each time in seconds, keyframe or not, as a JPEG at the quality's size named like a video download with the time for its range (`TITLE_CHANNEL_720p_00h01m15.000s_ID.jpg`), one result per distinct time in the order given.
 
     A frame already there at that size comes back as it is unless `fresh`; the rest are decoded from the pieces of the stream that hold them, and those YouTube keeps refusing, or all when the stream cannot be read in pieces, from one-second clips downloaded together.
     """
@@ -251,7 +251,7 @@ def download_frames_every(
     fresh: bool,
     client: YtDlpClient,
 ) -> FrameFolderDownload:
-    """Save the first frame at or after every `interval` seconds from `start` to `end`, keyframe or not, each a `TIME.jpg` at the quality's size named by the time asked for, in a folder named like a frames download with the interval for its kind (`TITLE_CHANNEL_360p_every10s_01h00m00.000s_02h00m00.000s`).
+    """Save the first frame at or after every `interval` seconds from `start` to `end`, keyframe or not, each a `TIME.jpg` at the quality's size named by the time asked for, in a folder named like a frames download with the interval for its kind (`TITLE_CHANNEL_360p_every10s_01h00m00.000s_02h00m00.000s_ID`).
 
     A frame already there at that size stays as it is unless `fresh`, so running again after a failure, or after frames were deleted or cropped in place, fetches only those; `reused` is set when nothing was fetched.
     """

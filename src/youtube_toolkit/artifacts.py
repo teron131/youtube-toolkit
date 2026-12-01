@@ -34,8 +34,8 @@ VIDEO_ID_LENGTH = 11
 # A run killed before its cleanup, as by a timeout's SIGTERM, leaves its folder in tmp; no command runs this long, so older folders are such leftovers.
 STALE_TEMPORARY_SECONDS = 24 * 60 * 60
 REPEATED_UNDERSCORES = re.compile(r"_+")
-# Linux caps a file name at 255 bytes and scripts such as Chinese take three a character, so the title and channel are cut by bytes, leaving room for the longest label and the names yt-dlp gives its partial files.
-TITLE_BYTES = 120
+# Linux caps a file name at 255 bytes and scripts such as Chinese take three a character, so the title and channel are cut by bytes, leaving room for the longest label, the ID, and the names yt-dlp gives its partial files.
+TITLE_BYTES = 108
 CHANNEL_BYTES = 60
 
 
@@ -162,15 +162,15 @@ def temporary_directory(prefix: str) -> Generator[Path]:
 
 
 def filename_stem(metadata: VideoMetadata, label: str) -> str:
-    """`TITLE_CHANNEL_LABEL`, leaving out empty parts; a video without a title goes by its ID.
+    """`TITLE_CHANNEL_LABEL_ID`, leaving out empty parts; the ID ends it as it ends a video's folder, since a channel can give several videos one title.
 
     The label is the toolkit's own, such as `1080p_00h01m02.812s`, so it stays as given and keeps its time's dot.
     """
     parts = (
-        _clipped(normalize_filename_component(metadata.title or ""), TITLE_BYTES)
-        or metadata.video_id,
+        _clipped(normalize_filename_component(metadata.title or ""), TITLE_BYTES),
         _clipped(normalize_filename_component(metadata.channel or ""), CHANNEL_BYTES),
         label,
+        metadata.video_id,
     )
     return "_".join(part for part in parts if part)
 

@@ -125,8 +125,12 @@ def _metadata_page(saved: dict[str, Any]) -> Page:
         fields.append(("Views", f"{video.view_count:,}"))
     if video.like_count is not None:
         fields.append(("Likes", f"{video.like_count:,}"))
+    if video.width and video.height:
+        fields.append(("Picture", f"{video.width}x{video.height}"))
     if video.thumbnail:
         fields.append(("Thumbnail", video.thumbnail))
+    if video.tags:
+        fields.append(("Tags", ", ".join(video.tags)))
     sections = []
     if video.chapters:
         chapters = [

@@ -87,7 +87,7 @@ def chart(heights=(20, 30, 40, 50)) -> np.ndarray:
     )
 
 
-@pytest.mark.parametrize("fallback", ["local_only", "no_key", "no_captions"])
+@pytest.mark.parametrize("fallback", ["local_models_only", "no_key", "no_captions"])
 def test_local_selection_reports_its_reason_and_lays_saved_picks_out_again(
     monkeypatch, tmp_path, fallback
 ) -> None:
@@ -98,7 +98,11 @@ def test_local_selection_reports_its_reason_and_lays_saved_picks_out_again(
     class FakeClient:
         def metadata(self, _ref):
             metadata_calls.append(_ref)
-            return {"id": VIDEO_ID, "duration": 120, "heatmap": [{"value": 1}]}
+            return {
+                "id": VIDEO_ID,
+                "duration": 120,
+                "heatmap": [{"start_time": 0.0, "end_time": 1.2, "value": 1.0}],
+            }
 
         def download_silent_video(
             self, _metadata, path, *, height, section, max_bytes, timeout_seconds
@@ -129,7 +133,7 @@ def test_local_selection_reports_its_reason_and_lays_saved_picks_out_again(
         assert (start, duration, frame_size, distinct) == (0, 120, (960, 540), True)
         return [store_frame(directory, 12, chart())]
 
-    local_only = fallback == "local_only"
+    local_models_only = fallback == "local_models_only"
     monkeypatch.setattr(workflow, "YtDlpClient", FakeClient)
     monkeypatch.setattr(workflow.shutil, "which", lambda _: "ffmpeg")
     monkeypatch.setattr(
@@ -147,7 +151,7 @@ def test_local_selection_reports_its_reason_and_lays_saved_picks_out_again(
     monkeypatch.setattr(
         workflow, "GeminiEmbeddingClient", lambda _key: pytest.fail("no embedding call")
     )
-    result = workflow.sample_vision(VIDEO_ID, local_only=local_only)
+    result = workflow.sample_vision(VIDEO_ID, local_models_only=local_models_only)
     destination = Path(result["path"]).parent
     first_collage = destination / "collages" / "3x2_540p" / "page1.jpg"
     assert result == {
@@ -158,7 +162,7 @@ def test_local_selection_reports_its_reason_and_lays_saved_picks_out_again(
         "warnings": result["warnings"],
         "reused": False,
     }
-    assert len(result["warnings"]) == (0 if local_only else 1)
+    assert len(result["warnings"]) == (0 if local_models_only else 1)
     assert destination.parent == tmp_path / VIDEOS / VIDEO_ID / "vision"
     assert metadata_calls == [VIDEO_ID]
     assert len(downloads) == 1
@@ -191,7 +195,11 @@ def test_local_selection_reports_its_reason_and_lays_saved_picks_out_again(
     first_contents = first_collage.read_bytes()
 
     second = workflow.sample_vision(
-        VIDEO_ID, local_only=local_only, rows=1, columns=1, resolution="360p"
+        VIDEO_ID,
+        local_models_only=local_models_only,
+        rows=1,
+        columns=1,
+        resolution="360p",
     )
     assert second["path"] == result["path"]
     assert second["reused"] is True
@@ -203,12 +211,16 @@ def test_local_selection_reports_its_reason_and_lays_saved_picks_out_again(
     with Image.open(second_collage) as page:
         assert page.size == (652, 396)
 
-    third = workflow.sample_vision(VIDEO_ID, local_only=local_only, min_gap_seconds=5)
+    third = workflow.sample_vision(
+        VIDEO_ID, local_models_only=local_models_only, min_gap_seconds=5
+    )
     assert third["reused"] is False
     assert Path(third["path"]).parent.parent == destination.parent
     assert Path(third["path"]).parent != destination
     assert len(downloads) == 2
-    fresh = workflow.sample_vision(VIDEO_ID, local_only=local_only, fresh=True)
+    fresh = workflow.sample_vision(
+        VIDEO_ID, local_models_only=local_models_only, fresh=True
+    )
     assert fresh["path"] == result["path"]
     assert fresh["reused"] is False
     assert len(downloads) == 3
@@ -219,7 +231,9 @@ def test_local_selection_reports_its_reason_and_lays_saved_picks_out_again(
         return np.zeros((height, width, 3), dtype=np.uint8)
 
     monkeypatch.setattr(workflow, "decode_frame", decode_frame)
-    higher = workflow.sample_vision(VIDEO_ID, local_only=local_only, resolution="720p")
+    higher = workflow.sample_vision(
+        VIDEO_ID, local_models_only=local_models_only, resolution="720p"
+    )
     assert higher["path"] == result["path"]
     assert higher["reused"] is False
     assert len(downloads) == 4
@@ -227,7 +241,7 @@ def test_local_selection_reports_its_reason_and_lays_saved_picks_out_again(
     assert not second_collage.exists()
     with Image.open(picks(higher)["frames"][0]["image_path"]) as frame:
         assert frame.size == (1280, 720)
-    lower = workflow.sample_vision(VIDEO_ID, local_only=local_only)
+    lower = workflow.sample_vision(VIDEO_ID, local_models_only=local_models_only)
     assert lower["reused"] is True
     assert lower["collages"] == [str(first_collage)]
     assert len(downloads) == 4
@@ -299,7 +313,7 @@ def test_a_vision_range_downloads_that_section_and_keeps_video_times(
         start=60,
         end=90,
         resolution="720p",
-        local_only=True,
+        local_models_only=True,
         min_gap_seconds=0,
     )
 
@@ -522,8 +536,8 @@ def test_vision_download_failures_become_user_facing_runtime_errors(
                 "0.4",
                 "--min-gap",
                 "5",
-                "--local-only",
-                "--no-auto-clean",
+                "--local-models-only",
+                "--keep-work-files",
             ],
             {
                 "max_frames": 12,
@@ -535,8 +549,8 @@ def test_vision_download_failures_become_user_facing_runtime_errors(
                 "end": 90.0,
                 "min_similarity": 0.4,
                 "min_gap_seconds": 5,
-                "local_only": True,
-                "auto_clean": False,
+                "local_models_only": True,
+                "keep_work_files": True,
             },
         ),
     ],
@@ -685,7 +699,7 @@ def test_artifact_directory_errors_keep_vision_context(semantic_video) -> None:
     (folder / "vision").write_text("not a directory", encoding="utf-8")
 
     with pytest.raises(RuntimeError, match="Vision artifact filesystem error") as error:
-        workflow.sample_vision(VIDEO_ID, local_only=True)
+        workflow.sample_vision(VIDEO_ID, local_models_only=True)
 
     assert isinstance(error.value.__cause__, NotADirectoryError)
 
@@ -757,7 +771,7 @@ def test_embedding_failure_stops_before_download_and_writes_no_artifacts(
     assert not (semantic_video / VIDEOS / VIDEO_ID / "vision").exists()
 
 
-def test_explicit_local_only_skips_configured_embedding_client(
+def test_explicit_local_models_only_skips_configured_embedding_client(
     monkeypatch, semantic_video
 ) -> None:
     monkeypatch.setattr(
@@ -768,7 +782,7 @@ def test_explicit_local_only_skips_configured_embedding_client(
         "fetch_transcript",
         lambda *_args, **_kwargs: pytest.fail("no captions"),
     )
-    result = workflow.sample_vision(VIDEO_ID, local_only=True)
+    result = workflow.sample_vision(VIDEO_ID, local_models_only=True)
     assert result["selection_mode"] == "visual"
     assert picks(result)["candidate_count"] == 2
     assert picks(result)["embedding_usage"] is None
@@ -807,9 +821,9 @@ def test_distinct_candidates_drop_a_cross_fade_and_a_blank_frame(
     assert sorted(directory.iterdir()) == [frame.image_path for frame in candidates]
 
 
-@pytest.mark.parametrize("local_only", [False, True])
+@pytest.mark.parametrize("local_models_only", [False, True])
 def test_decision_model_ranks_first_with_a_decision_key(
-    monkeypatch, semantic_video, local_only
+    monkeypatch, semantic_video, local_models_only
 ) -> None:
     warning = "1 of 2 frame requests failed after repeated decision host errors, so those frames were left out of the ranking."
 
@@ -828,9 +842,9 @@ def test_decision_model_ranks_first_with_a_decision_key(
     monkeypatch.setattr(
         workflow, "GeminiEmbeddingClient", lambda _key: pytest.fail("no embeddings")
     )
-    result = workflow.sample_vision(VIDEO_ID, local_only=local_only)
+    result = workflow.sample_vision(VIDEO_ID, local_models_only=local_models_only)
     saved = picks(result)
-    if local_only:
+    if local_models_only:
         assert result["selection_mode"] == "visual"
         assert saved["decision_model"] is None
         return
@@ -874,9 +888,9 @@ def test_a_given_transcript_is_ranked_against_without_fetching(
     ]
 
 
-@pytest.mark.parametrize("local_only", [False, True])
+@pytest.mark.parametrize("local_models_only", [False, True])
 def test_local_model_ranks_without_a_key_on_its_own_cutoffs(
-    monkeypatch, semantic_video, local_only
+    monkeypatch, semantic_video, local_models_only
 ) -> None:
     class Embedder:
         model = "example/local-model"
@@ -899,14 +913,14 @@ def test_local_model_ranks_without_a_key_on_its_own_cutoffs(
     monkeypatch.setattr(workflow, "gemini_embedding_key", lambda: None)
     monkeypatch.setattr(workflow, "local_embedding_installed", lambda: True)
     monkeypatch.setattr(workflow, "LocalImageEmbeddingClient", Embedder)
-    result = workflow.sample_vision(VIDEO_ID, local_only=local_only)
+    result = workflow.sample_vision(VIDEO_ID, local_models_only=local_models_only)
     saved = picks(result)
     assert result["selection_mode"] == "semantic"
     assert saved["embedding_model"] == "example/local-model"
     assert saved["min_similarity"] == LOCAL_EMBEDDING_CUTOFFS.vision_match
     assert "not example/local-model" in saved["embedding_warning"]
     assert result["warnings"] == [saved["embedding_warning"]]
-    assert policies == ["never" if local_only else "fallback"]
+    assert policies == ["never" if local_models_only else "fallback"]
 
 
 @pytest.mark.parametrize("timed", [True, False])
@@ -988,7 +1002,7 @@ def test_missing_captions_fall_back_to_speech_to_text_for_ranking(
         ]
 
 
-def test_auto_clean_off_leaves_video_and_candidates_in_a_work_folder(
+def test_keep_work_files_leaves_video_and_candidates_in_a_work_folder(
     monkeypatch, semantic_video
 ) -> None:
     class Embedder:
@@ -1005,9 +1019,9 @@ def test_auto_clean_off_leaves_video_and_candidates_in_a_work_folder(
             )
 
     monkeypatch.setattr(workflow, "GeminiEmbeddingClient", Embedder)
-    result = workflow.sample_vision(VIDEO_ID, auto_clean=False)
+    result = workflow.sample_vision(VIDEO_ID, keep_work_files=True)
     media = Path(result["path"]).parent / "work"
     assert (media / f"{VIDEO_ID}.mp4").read_bytes() == b"video"
     assert len(list((media / "candidates").glob("*.jpg"))) == 2
-    assert workflow.sample_vision(VIDEO_ID, auto_clean=False)["reused"] is False
+    assert workflow.sample_vision(VIDEO_ID, keep_work_files=True)["reused"] is False
     assert workflow.sample_vision(VIDEO_ID)["reused"] is True

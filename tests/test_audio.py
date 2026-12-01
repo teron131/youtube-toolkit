@@ -151,6 +151,7 @@ def test_identical_requests_refetch_and_preserve_history(
         return SimpleNamespace(
             returncode=0,
             stdout=json.dumps({"id": "JpSHyEIZ_bo", "generation": len(calls)}),
+            stderr="",
         )
 
     monkeypatch.setattr("youtube_toolkit.youtube.client.subprocess.run", run)
@@ -265,6 +266,50 @@ def test_refused_downloads_are_rerun_after_a_pause(
             YtDlpClient().download_transcription_audio({"id": "JpSHyEIZ_bo"}, tmp_path)
     assert len(calls) == expected_calls
     assert delays == expected_delays
+
+
+@pytest.mark.parametrize("returncode", [1, 0], ids=["error", "warning"])
+def test_a_blocked_lookup_ends_the_clients_lookups_without_asking_again(
+    monkeypatch, returncode
+) -> None:
+    calls = []
+
+    def run(command, **_options):
+        calls.append(command)
+        return SimpleNamespace(
+            returncode=returncode,
+            stdout='{"id": "JpSHyEIZ_bo", "title": "TITLE", "formats": []}',
+            stderr="[youtube] JpSHyEIZ_bo: Sign in to confirm you\u2019re not a bot. Use --cookies",
+        )
+
+    monkeypatch.setattr("youtube_toolkit.youtube.client.subprocess.run", run)
+    client = YtDlpClient()
+
+    for look_up in (
+        lambda: client.metadata("JpSHyEIZ_bo", streams=False),
+        lambda: client.metadata("dQw4w9WgXcQ"),
+        lambda: client.comments("JpSHyEIZ_bo", limit=10),
+        lambda: client.search("QUERY", fetch=10, sort="relevance"),
+    ):
+        with pytest.raises(RuntimeError, match="refusing lookups from this machine"):
+            look_up()
+    assert len(calls) == 1
+
+
+def test_a_video_that_is_not_there_fails_although_ytdlp_makes_up_its_title(
+    monkeypatch,
+) -> None:
+    monkeypatch.setattr(
+        "youtube_toolkit.youtube.client.subprocess.run",
+        lambda _command, **_options: SimpleNamespace(
+            returncode=0,
+            stdout='{"id": "JpSHyEIZ_bo", "title": "youtube video #JpSHyEIZ_bo"}',
+            stderr="WARNING: [youtube] This video is unavailable\nWARNING: No video formats found!\n",
+        ),
+    )
+
+    with pytest.raises(RuntimeError, match=r"^\[youtube\] This video is unavailable$"):
+        YtDlpClient().metadata("JpSHyEIZ_bo", streams=False)
 
 
 def test_comment_search_returns_matches_and_records_the_whole_sample(

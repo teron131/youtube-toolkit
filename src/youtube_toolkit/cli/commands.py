@@ -3,13 +3,14 @@
 from __future__ import annotations
 
 import argparse
+from collections.abc import Callable
 from dataclasses import asdict
-from functools import cache
+from functools import cache, partial
 from pathlib import Path
 from typing import Any
 
 from ..artifacts import Cached, save_json, save_text, video_directory
-from ..config import VISION_SOURCE_HEIGHT, llm_config
+from ..config import VISION_SOURCE_HEIGHT, LLMConfig, llm_config
 from ..download import (
     DEFAULT_DOWNLOAD_QUALITY,
     DOWNLOAD_SIZES,
@@ -21,8 +22,8 @@ from ..download import (
     download_frames_every,
     download_media,
 )
-from ..execution import step
-from ..identity import VideoRef, require_video_id
+from ..execution import collect_concurrently, step
+from ..identity import normalize_youtube_url, parse_video_ids
 from ..markdown import TranscriptLayout, summary_markdown, transcript_markdown
 from ..rewrite import rewrite_transcript
 from ..schemas import TranscriptDocument, VideoMetadata
@@ -43,12 +44,15 @@ from ..stt import (
 from ..transcript import fetch_transcript
 from ..youtube import (
     DEFAULT_COMMENT_LIMIT,
+    MAX_CONCURRENT_METADATA_FETCHES,
     ChannelOptions,
     YtDlpClient,
     fetch_channel_videos,
     search_comments,
 )
 from .health import require_vision
+
+type LookUp = Callable[[str], dict[str, Any]]
 
 # Music and end screens close many videos without speech, so a shorter silence is not worth a warning.
 SILENT_END_SECONDS = 60
@@ -61,8 +65,8 @@ VISION_OPTIONS = {
     "timestamp_annotation": "timestamp_annotation",
     "min_similarity": "min_similarity",
     "min_gap": "min_gap_seconds",
-    "local_only": "local_only",
-    "auto_clean": "auto_clean",
+    "local_models_only": "local_models_only",
+    "keep_work_files": "keep_work_files",
 }
 PART_OPTIONS = {
     ("transcript",): ("timestamps", "refine"),
@@ -79,6 +83,16 @@ DOWNLOAD_KIND_OPTIONS = {
     "at": ("frames",),
     "every": ("frames",),
 }
+# The --every value that keeps one frame per visible change, rather than one per interval.
+EVERY_CHANGE = "change"
+
+
+class VideosFailed(RuntimeError):
+    """Some or all of several videos failed, and `results` holds the whole list, the good ones included, for the entrypoint to print all the same."""
+
+    def __init__(self, message: str, results: list[dict[str, Any]]) -> None:
+        super().__init__(message)
+        self.results = results
 
 
 def check_video_options(args: argparse.Namespace) -> None:
@@ -99,10 +113,21 @@ def check_video_options(args: argparse.Namespace) -> None:
         raise ValueError("--at gives its own times, so it cannot take --start or --end")
     if args.at is not None and args.every is not None:
         raise ValueError("--at and --every each choose the frames, so use one of them")
+    if args.download == "frames" and args.at is None and args.every is None:
+        raise ValueError(
+            f"--download frames needs to know which frames: --every {EVERY_CHANGE}, --every with an interval such as 10, or --at with times such as 1:15"
+        )
     for time in [args.start, args.end, *(args.at or [])]:
         parse_duration(time)
-    if args.every is not None and parse_duration(args.every) == 0:
-        raise ValueError("--every must be longer than 0 seconds")
+    if args.every not in (None, EVERY_CHANGE):
+        try:
+            interval = parse_duration(args.every)
+        except ValueError as error:
+            raise ValueError(
+                f"--every takes {EVERY_CHANGE} or an interval such as 10 or 0.5 seconds, not {args.every!r}"
+            ) from error
+        if interval == 0:
+            raise ValueError("--every must be longer than 0 seconds")
 
 
 def any_of(names: list[str]) -> str:
@@ -112,16 +137,10 @@ def any_of(names: list[str]) -> str:
     return f"{', '.join(names[:-1])}, or {names[-1]}"
 
 
-def video(args: argparse.Namespace) -> dict[str, Any]:
-    """Each part is saved in the video's folder, and the output gives its path with a few facts, so its size never depends on the content's.
-
-    Parts share one metadata fetch, which comments alone skip since their own request carries the title.
-    """
+def video(args: argparse.Namespace) -> dict[str, Any] | list[dict[str, Any]]:
+    """One video gives its parts; several give a list in the order asked for, each entry its `url` with its parts, or with the `error` that ended it; any error raises VideosFailed, carrying the list, once every video has had its turn."""
     check_video_options(args)
-    fresh = bool(args.fresh)
-    start = parse_duration(args.start)
-    end = parse_duration(args.end)
-    quality = args.quality or DEFAULT_DOWNLOAD_QUALITY
+    video_ids = parse_video_ids(args.video_refs)
     if args.vision or args.download in ("frames", "keyframes"):
         require_vision()
     llm = None
@@ -132,15 +151,79 @@ def video(args: argparse.Namespace) -> dict[str, Any]:
                 "--refine, --translate, and --summary need LLM_API_KEY; save one with `youtube setup --llm`"
             )
     client = YtDlpClient()
+    # Only downloads and vision start from this lookup's stream addresses; speech-to-text looks the video up again for its own.
+    look_up = partial(client.metadata, streams=bool(args.vision or args.download))
+    if len(video_ids) == 1:
+        if _needs_lookup(args):
+            step("looking up %s", video_ids[0])
+        return _video(video_ids[0], args, llm, client, look_up)
+    return _videos(video_ids, args, llm, client, look_up)
 
-    @cache
-    def payload() -> dict[str, Any]:
-        step("looking up %s", args.video_ref)
-        # Only downloads and vision start from this lookup's stream addresses; speech-to-text looks the video up again for its own.
-        return client.metadata(
-            args.video_ref, streams=bool(args.vision or args.download)
+
+def _videos(
+    video_ids: list[str],
+    args: argparse.Namespace,
+    llm: LLMConfig | None,
+    client: YtDlpClient,
+    look_up: LookUp,
+) -> list[dict[str, Any]]:
+    payloads: dict[str, dict[str, Any]] = {}
+    failures: dict[str, Exception] = {}
+    # Looked up together, while the parts, any of which can fill the connection or the processor, are made one video at a time.
+    if _needs_lookup(args):
+        step("looking up %d videos", len(video_ids))
+        payloads, failures = collect_concurrently(
+            {video_id: video_id for video_id in video_ids},
+            look_up,
+            max_workers=MAX_CONCURRENT_METADATA_FETCHES,
         )
+    results: list[dict[str, Any]] = []
+    failed = 0
+    for number, video_id in enumerate(video_ids, start=1):
+        url = normalize_youtube_url(video_id)
+        step("%s, video %d of %d", url, number, len(video_ids))
+        try:
+            if video_id in failures:
+                raise failures[video_id]
+            parts = _video(video_id, args, llm, client, payloads.__getitem__)
+        except (RuntimeError, ValueError, OSError) as error:
+            failed += 1
+            results.append({"url": url, "error": str(error)})
+        else:
+            results.append({"url": url, **parts})
+    if failed:
+        raise VideosFailed(f"{failed} of {len(video_ids)} videos failed", results)
+    return results
 
+
+def _needs_lookup(args: argparse.Namespace) -> bool:
+    """Comments alone do without, since their own request carries the title."""
+    return bool(
+        args.comments is None
+        or args.transcript
+        or args.summary is not None
+        or args.vision
+        or args.download
+        or args.metadata
+    )
+
+
+def _video(
+    video_id: str,
+    args: argparse.Namespace,
+    llm: LLMConfig | None,
+    client: YtDlpClient,
+    look_up: LookUp,
+) -> dict[str, Any]:
+    """Each part is saved in the video's folder, and the output gives its path with a few facts, so its size never depends on the content's.
+
+    Parts share one lookup.
+    """
+    fresh = bool(args.fresh)
+    start = parse_duration(args.start)
+    end = parse_duration(args.end)
+    quality = args.quality or DEFAULT_DOWNLOAD_QUALITY
+    payload = cache(partial(look_up, video_id))
     shown_alone = not (
         args.transcript
         or args.summary is not None
@@ -155,7 +238,7 @@ def video(args: argparse.Namespace) -> dict[str, Any]:
         video_payload = payload()
         step("getting the transcript")
         transcript = fetch_transcript(
-            args.video_ref,
+            video_id,
             stt="always" if args.stt else "fallback",
             client=client,
             metadata=video_payload,
@@ -163,11 +246,12 @@ def video(args: argparse.Namespace) -> dict[str, Any]:
         )
     comments = (
         _comments(
-            args.video_ref,
+            video_id,
             args.comments,
             limit=DEFAULT_COMMENT_LIMIT
             if args.comment_limit is None
             else args.comment_limit,
+            client=client,
         )
         if args.comments is not None
         else None
@@ -211,7 +295,7 @@ def video(args: argparse.Namespace) -> dict[str, Any]:
             fresh=fresh,
             client=client,
         )
-    elif args.every is not None:
+    elif args.every not in (None, EVERY_CHANGE):
         download = download_frames_every(
             payload(),
             parse_duration(args.every),
@@ -236,7 +320,7 @@ def video(args: argparse.Namespace) -> dict[str, Any]:
         from ..vision import sample_vision
 
         vision = sample_vision(
-            args.video_ref,
+            video_id,
             metadata=payload(),
             document=None if transcript is None else transcript.value,
             start=start,
@@ -341,11 +425,11 @@ def _transcript_warnings(document: TranscriptDocument) -> dict[str, list[str]]:
     return {"warnings": [warning]}
 
 
-def _comments(video_ref: VideoRef, query: str, *, limit: int) -> dict[str, Any]:
-    result = search_comments(video_ref, query, limit=limit)
-    path = (
-        video_directory(require_video_id(video_ref), result["title"]) / "comments.json"
-    )
+def _comments(
+    video_id: str, query: str, *, limit: int, client: YtDlpClient
+) -> dict[str, Any]:
+    result = search_comments(video_id, query, limit=limit, client=client)
+    path = video_directory(video_id, result["title"]) / "comments.json"
     save_json(path, result)
     return {
         "path": str(path),

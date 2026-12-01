@@ -12,6 +12,7 @@ from pathlib import Path
 import re
 import subprocess
 import sys
+from threading import Event
 from typing import Any
 from urllib.parse import unquote, urlencode, urlparse
 
@@ -47,6 +48,8 @@ YTDLP_DOWNLOAD_TIMEOUT_SECONDS = 10 * 60
 # YouTube refuses requests in short bursts, so a refused process is retried after growing pauses.
 FORBIDDEN_RETRIES = 3
 FORBIDDEN_BACKOFF_SECONDS = 5.0
+# yt-dlp's words for YouTube refusing the machine: "Sign in to confirm you're not a bot", "The current session has been rate-limited by YouTube for up to an hour", and "YouTube is requiring a captcha challenge".
+BLOCK_SIGNS = ("not a bot", "rate-limited by YouTube", "captcha challenge")
 INCOMPLETE_RETRIES = 2
 INCOMPLETE_BACKOFF_SECONDS = 5.0
 # YouTube marks machine-translated caption tracks with a tlang query parameter.
@@ -70,6 +73,15 @@ STDERR_DESCRIPTOR = 2
 class YtDlpForbidden(RuntimeError): ...
 
 
+class BlockedByYouTube(RuntimeError):
+    """YouTube refuses every lookup from this machine, rather than one video, until it lets up by itself."""
+
+    def __init__(self) -> None:
+        super().__init__(
+            "YouTube is refusing lookups from this machine, as it does for up to an hour or more after too many; wait before trying again"
+        )
+
+
 class IncompleteDownload(RuntimeError): ...
 
 
@@ -84,6 +96,11 @@ def media_streams(height: int | None) -> list[str]:
 
 
 class YtDlpClient:
+    """Once YouTube blocks one lookup, the client's others raise BlockedByYouTube without asking again."""
+
+    def __init__(self) -> None:
+        self._blocked = Event()
+
     def metadata(self, video_ref: VideoRef, *, streams: bool = True) -> dict[str, Any]:
         """Machine-translated caption tracks are dropped before the response is returned or recorded.
 
@@ -118,7 +135,7 @@ class YtDlpClient:
 
         The response is not recorded here; the comment workflow records a lean copy.
         """
-        return _request_json(
+        return self._request(
             [
                 *YTDLP_COMMAND,
                 "--ignore-config",
@@ -361,11 +378,20 @@ class YtDlpClient:
         prepare: Callable[[dict[str, Any]], dict[str, Any]] | None = None,
     ) -> dict[str, Any]:
         request = {"arguments": command[len(YTDLP_COMMAND) :]}
-        data = _request_json(command, error_message=error_message)
+        data = self._request(command, error_message=error_message)
         if prepare is not None:
             data = prepare(data)
         write_record(namespace, identifier, request, data)
         return data
+
+    def _request(self, command: list[str], *, error_message: str) -> dict[str, Any]:
+        if self._blocked.is_set():
+            raise BlockedByYouTube
+        try:
+            return _request_json(command, error_message=error_message)
+        except BlockedByYouTube:
+            self._blocked.set()
+            raise
 
 
 def _request_json(command: list[str], *, error_message: str) -> dict[str, Any]:
@@ -381,6 +407,14 @@ def _request_json(command: list[str], *, error_message: str) -> dict[str, Any]:
         raise RuntimeError("yt-dlp did not return valid JSON") from exc
     if not isinstance(data, dict):
         raise RuntimeError("yt-dlp returned a non-object JSON payload")
+    # Under --ignore-no-formats-error, a refused machine and a video that is not there are only warnings, and yt-dlp makes up the missing title.
+    _require_unblocked(result.stderr)
+    if data.get("title") == f"youtube video #{data.get('id')}":
+        # The reason follows any other warning about the video: `WARNING: [youtube] This video is unavailable`.
+        reasons = [line for line in result.stderr.splitlines() if "[youtube]" in line]
+        raise RuntimeError(
+            reasons[-1].removeprefix("WARNING: ") if reasons else error_message
+        )
     return data
 
 
@@ -512,6 +546,11 @@ def _drop_translated_captions(metadata: dict[str, Any]) -> dict[str, Any]:
     return {**metadata, "automatic_captions": originals}
 
 
+def _require_unblocked(stderr: str) -> None:
+    if any(sign in stderr for sign in BLOCK_SIGNS):
+        raise BlockedByYouTube
+
+
 def _run(
     command: list[str],
     *,
@@ -548,6 +587,7 @@ def _run(
             message = (
                 result.stderr.strip() or failure_message or f"yt-dlp {action} failed"
             )
+            _require_unblocked(result.stderr)
             if "HTTP Error 403" in result.stderr:
                 raise YtDlpForbidden(message)
             raise RuntimeError(message)

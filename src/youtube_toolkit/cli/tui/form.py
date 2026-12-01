@@ -292,7 +292,7 @@ class CommandForm(VerticalScroll, inherit_bindings=False):
 
 
 def _label(action: argparse.Action) -> str:
-    """`--no-auto-clean` → `No auto clean`, `--stt` → `STT`, and a positional by its metavar."""
+    """`--no-timestamp-annotation` → `No timestamp annotation`, `--stt` → `STT`, and a positional by its metavar."""
     strings = action.option_strings
     name = strings[-1] if strings else str(action.metavar or action.dest)
     words = name.lstrip("-").replace("_", "-").split("-")

@@ -250,12 +250,10 @@ class FileScreen(Screen[None]):
 
 def entries(command: str, payload: Any) -> list[Entry]:
     match command:
+        case "video" if isinstance(payload, list):
+            return [entry for result in payload for entry in _result_entries(result)]
         case "video":
-            return [
-                entry
-                for name, part in payload.items()
-                for entry in _part_entries(name, part)
-            ]
+            return _parts_entries(payload)
         case "search":
             return [_search_entry(result) for result in payload]
         case "channel":
@@ -272,14 +270,15 @@ def entry_label(part: str, name: str) -> str:
 
 
 def warnings(payload: Any) -> list[str]:
-    """A video's parts, degraded search results, and a channel listing itself carry `warnings`; nothing else does."""
-    items = [payload, *payload.values()] if isinstance(payload, dict) else payload
-    return [
-        warning
-        for item in items
-        if isinstance(item, dict)
-        for warning in item.get("warnings", [])
-    ]
+    """A video's parts, degraded search results, and a channel listing itself carry `warnings`, and one of several videos that failed an `error`; nothing else does."""
+    found = []
+    for item in payload if isinstance(payload, list) else [payload]:
+        if "error" in item:
+            found.append(f"{item['url']}: {item['error']}")
+        for part in (item, *item.values()):
+            if isinstance(part, dict):
+                found += part.get("warnings", [])
+    return found
 
 
 def clock(seconds: float) -> str:
@@ -308,6 +307,21 @@ def _page_widget(entry: JsonEntry) -> Widget:
     if isinstance(page, CommentsPage):
         return CommentList(page)
     return Static(page.content, classes="page")
+
+
+def _result_entries(result: dict[str, Any]) -> list[Entry]:
+    """One of several videos: the video itself, then its parts."""
+    parts = {
+        name: part for name, part in result.items() if name not in ("url", "error")
+    }
+    heading = VideoEntry(entry_label("video", result["url"]), result["url"])
+    return [heading, *_parts_entries(parts)]
+
+
+def _parts_entries(parts: dict[str, Any]) -> list[Entry]:
+    return [
+        entry for name, part in parts.items() for entry in _part_entries(name, part)
+    ]
 
 
 def _part_entries(name: str, part: Any) -> list[Entry]:

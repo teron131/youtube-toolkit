@@ -18,7 +18,11 @@ MAX_COMMENT_LIMIT = 1000
 
 
 def search_comments(
-    video_ref: VideoRef, query: str = "", *, limit: int = DEFAULT_COMMENT_LIMIT
+    video_ref: VideoRef,
+    query: str = "",
+    *,
+    limit: int = DEFAULT_COMMENT_LIMIT,
+    client: YtDlpClient | None = None,
 ) -> dict[str, Any]:
     """An omitted or blank query returns the entire fetched sample; `sampled` counts the comments fetched.
 
@@ -28,7 +32,7 @@ def search_comments(
     if not 1 <= limit <= MAX_COMMENT_LIMIT:
         raise ValueError(f"--comment-limit must be between 1 and {MAX_COMMENT_LIMIT}")
     step("sampling up to %d top comments", limit)
-    payload = YtDlpClient().comments(video_ref, limit=limit)
+    payload = (client or YtDlpClient()).comments(video_ref, limit=limit)
     comments = payload.get("comments") or []
     document = {
         "title": payload.get("title"),

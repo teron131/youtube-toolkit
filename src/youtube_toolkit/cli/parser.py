@@ -3,6 +3,9 @@
 from __future__ import annotations
 
 import argparse
+from difflib import get_close_matches
+import re
+from typing import Any, NoReturn, override
 
 from ..config import (
     DEFAULT_LOCAL_STT_MODEL,
@@ -17,21 +20,172 @@ from ..config import (
     VISION_RESOLUTIONS,
 )
 from ..download import DEFAULT_DOWNLOAD_QUALITY, DOWNLOAD_SIZES
+from ..identity import is_video_id
 from ..search import DEFAULT_CHANNEL_SEARCH_LIMIT, DEFAULT_YOUTUBE_SEARCH_LIMIT
 from ..youtube import DEFAULT_COMMENT_LIMIT, DEFAULT_LAST_VIDEOS, MAX_COMMENT_LIMIT
 from . import commands
 from .health import run_doctor
 from .setup import run_setup
 
+EXAMPLES = """\
+  get help on a command     youtube video -h
+  read what a video says    youtube video URL --transcript
+  find videos on a topic    youtube search "TOPIC"
+  list a channel's latest   youtube channel @HANDLE
+  see what is set up        youtube doctor"""
+VIDEO_EXAMPLES = """\
+  its facts                 youtube video URL
+  what it says              youtube video URL --transcript
+  a summary of it           youtube video URL --summary
+  what it shows             youtube video URL --vision
+  the video                 youtube video URL --download
+  its sound                 youtube video URL --download audio
+  a clip of it              youtube video URL --download --start 1:15 --end 2:30
+  the frames at two times   youtube video URL --download frames --at 1:15 4:02
+  a frame every 10 seconds  youtube video URL --download frames --every 10
+  a frame per change        youtube video URL --download frames --every change
+  comments that mention X   youtube video URL --comments X
+  several videos at once    youtube video URL URL --transcript --summary"""
+SEARCH_EXAMPLES = """\
+  on all of YouTube         youtube search "QUERY" --limit 5
+  several queries at once   youtube search "QUERY" "QUERY"
+  in some channels          youtube search "QUERY" --in-channels @HANDLE @HANDLE
+  the newest in a channel   youtube search --in-channels @HANDLE --days 30
+  short or little seen      youtube search "QUERY" --min-duration 0 --min-views 0
+  what is said, by meaning  youtube search "QUERY" --semantic chunk"""
+CHANNEL_EXAMPLES = """\
+  its latest 5 uploads      youtube channel @HANDLE --last 5
+  everything from a week    youtube channel @HANDLE --days 7"""
+# How alike a mistyped option and a real one must be for the error to suggest it: difflib's default of 0.6 offers --comments for --screenshots.
+SIMILAR_OPTION = 0.75
+VALUE_SEPARATORS = re.compile(r"[\s,]+")
+
+
+class StoreOnce(argparse.Action):
+    """Stores like argparse's own action, except that it refuses an option given again, where argparse silently keeps only the last value."""
+
+    @override
+    def __call__(
+        self,
+        parser: argparse.ArgumentParser,
+        namespace: argparse.Namespace,
+        values: Any,
+        option_string: str | None = None,
+    ) -> None:
+        if self.option_strings and getattr(namespace, self.dest) is not self.default:
+            raise argparse.ArgumentError(self, "given more than once")
+        setattr(namespace, self.dest, values)
+
+
+class ExtendValues(argparse.Action):
+    """Extends with values such as IDs, handles, and times, which never hold a space or comma, so one argument can give several; text such as a title filter keeps argparse's `extend`."""
+
+    @override
+    def __call__(
+        self,
+        parser: argparse.ArgumentParser,
+        namespace: argparse.Namespace,
+        values: Any,
+        option_string: str | None = None,
+    ) -> None:
+        split = [
+            value
+            for argument in values
+            for value in VALUE_SEPARATORS.split(argument)
+            if value
+        ]
+        if not split:
+            raise argparse.ArgumentError(self, "expected at least one value")
+        setattr(namespace, self.dest, [*(getattr(namespace, self.dest) or []), *split])
+
+
+class HelpFormatter(argparse.HelpFormatter):
+    """Wraps a description's paragraphs but leaves an indented one, the examples, as written."""
+
+    @override
+    def _fill_text(self, text: str, width: int, indent: str) -> str:
+        return "\n\n".join(
+            paragraph
+            if paragraph.startswith("  ")
+            else super(HelpFormatter, self)._fill_text(paragraph, width, indent)
+            for paragraph in text.split("\n\n")
+        )
+
 
 class YoutubeArgumentParser(argparse.ArgumentParser):
-    """Untyped string arguments are stripped and lose one layer of matching quotes, which shell-passed values can retain."""
+    """Untyped string arguments are stripped and lose one layer of matching quotes, which shell-passed values can retain, and mistakes that argparse takes silently or reports in terms of something else are named."""
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(
+            *args, formatter_class=HelpFormatter, allow_abbrev=False, **kwargs
+        )
+        self.register("action", None, StoreOnce)
+        self.register("action", "store", StoreOnce)
 
     def add_argument(self, *args, **kwargs):
         action = kwargs.get("action", "store")
-        if "type" not in kwargs and action in {"store", "append", "extend"}:
+        if "type" not in kwargs and action in {
+            "store",
+            "append",
+            "extend",
+            ExtendValues,
+        }:
             kwargs["type"] = normalize_arg_string
         return super().add_argument(*args, **kwargs)
+
+    def parse_known_args(self, args=None, namespace=None):
+        """Refuses unknown arguments itself rather than leave them to the top-level parser, so that the error can name the command's own options."""
+        # The top-level parser passes a command's arguments on, and only the command knows which of them are options.
+        if args is not None and self._subparsers is None:
+            # argparse reads an argument that starts with a space as a value, whatever follows.
+            args = [f" {arg}" if self._is_dashed_id(arg) else arg for arg in args]
+        parsed, unknown = super().parse_known_args(args, namespace)
+        if unknown:
+            message = self._unrecognized(unknown)
+            if not self.exit_on_error:
+                raise argparse.ArgumentError(None, message)
+            self.error(message)
+        return parsed, unknown
+
+    @override
+    def error(self, message: str) -> NoReturn:
+        # An option such as --at takes the video after it as one more value, so argparse only sees that the video is missing.
+        if message.startswith("the following arguments are required") and any(
+            action.option_strings and action.nargs in ("?", "*", "+")
+            for action in self._actions
+        ):
+            message += "; put it before the options, since one that takes values reads what follows it as its own"
+        super().error(message)
+
+    def _is_dashed_id(self, argument: str) -> bool:
+        """One video ID in 64 starts with a dash; `-transcript` is as long as an ID, but a dash short of an option."""
+        return (
+            argument.startswith("-")
+            and not argument.startswith("--")
+            and is_video_id(argument.partition(",")[0])
+            and f"-{argument}" not in self._option_string_actions
+        )
+
+    def _unrecognized(self, arguments: list[str]) -> str:
+        message = f"unrecognized arguments: {' '.join(arguments)}"
+        # argparse keeps its options only on private attributes.
+        options = self._option_string_actions
+        similar = []
+        for argument in arguments:
+            name = argument.partition("=")[0]
+            # The start of a long option is too unlike the whole of it for the cutoff.
+            similar += [
+                option
+                for option in options
+                if name.strip("-") and option.startswith(name)
+            ] or get_close_matches(name, options, n=1, cutoff=SIMILAR_OPTION)
+        if similar:
+            return f"{message}; did you mean {commands.any_of(similar)}?"
+        if not any(argument.startswith("-") for argument in arguments):
+            for action in self._actions:
+                if not action.option_strings and action.nargs in ("*", "+"):
+                    return f"{message}; give every {action.metavar} together, before the options"
+        return message
 
 
 def normalize_arg_string(value: str) -> str:
@@ -48,7 +202,7 @@ def normalize_arg_string(value: str) -> str:
 def build_parser() -> argparse.ArgumentParser:
     parser = YoutubeArgumentParser(
         prog="youtube",
-        description="Transcript-first YouTube toolkit. Run without a command in a terminal to choose one in an interactive form.",
+        description=f"Transcript-first YouTube toolkit. Run without a command in a terminal to choose one in an interactive form.\n\n{EXAMPLES}",
     )
     subparsers = parser.add_subparsers(
         dest="command", parser_class=YoutubeArgumentParser
@@ -66,10 +220,14 @@ def _add_video_command(subparsers: argparse._SubParsersAction) -> None:
     video_parser = subparsers.add_parser(
         "video",
         help="Fetch a video's metadata, transcript, comments, or screenshots, or download it",
-        description="Each part flag saves that part under .youtube-toolkit/videos/TITLE_ID/ in the working directory and adds its path and a few facts to the output, keyed by part; with none, the output holds the metadata alone. Transcripts, summaries, and screenshots made earlier with the same options are reused, which `reused` reports. Options for a part require its flag; --stt and --translate also work with --summary, and --start and --end with --vision.",
+        description=f"Fetch parts of a video, each with its own flag: --transcript, --summary, --vision, --download, --comments, and --metadata, any mix of them in one call.\n\n{VIDEO_EXAMPLES}\n\nEach part is saved under .youtube-toolkit/videos/TITLE_ID/ in the working directory, a download in the working directory itself, and the output gives its path and a few facts, keyed by part; with no part flag, the output holds the metadata alone. Transcripts, summaries, screenshots, and downloads made earlier with the same options are reused, which `reused` reports. Options for a part require its flag; --stt and --translate also work with --summary, and --start and --end with --vision.",
     )
     video_parser.add_argument(
-        "video_ref", metavar="url", help="YouTube video URL or ID"
+        "video_refs",
+        nargs="+",
+        action=ExtendValues,
+        metavar="url",
+        help="YouTube video URLs or IDs, one or several, apart by spaces, commas, or lines, before the options; several come back as a list, each with its own parts or error, and the command fails if any of them did",
     )
     transcript = video_parser.add_argument_group("transcript")
     transcript.add_argument(
@@ -119,7 +277,8 @@ def _add_video_command(subparsers: argparse._SubParsersAction) -> None:
     vision.add_argument(
         "--max-frames",
         type=int,
-        help=f"Maximum output screenshots (1-{MAX_VISION_FRAMES}; default: {DEFAULT_VISION_MAX_FRAMES}); candidate coverage is independent",
+        metavar="N",
+        help=f"Most screenshots to keep (1-{MAX_VISION_FRAMES}; default: {DEFAULT_VISION_MAX_FRAMES}), chosen from the whole video or range whatever the number",
     )
     vision.add_argument(
         "--rows",
@@ -146,23 +305,26 @@ def _add_video_command(subparsers: argparse._SubParsersAction) -> None:
     vision.add_argument(
         "--min-similarity",
         type=float,
-        help="Minimum raw cosine for semantic matches (default: the cutoff measured for the ranking embedding model)",
+        metavar="COSINE",
+        help="How closely a frame must match what is said around it, from -1 to 1, when embeddings rank the frames (default: the cutoff measured for the ranking model)",
     )
     vision.add_argument(
         "--min-gap",
         type=float,
-        help=f"Minimum seconds between retained frames (default: {DEFAULT_VISION_MIN_GAP_SECONDS})",
+        metavar="SECONDS",
+        help=f"Fewest seconds between two screenshots (default: {DEFAULT_VISION_MIN_GAP_SECONDS})",
     )
     vision.add_argument(
-        "--local-only",
+        "--local-models-only",
         action="store_true",
         default=None,
-        help="Skip the decision model, Gemini, and speech-to-text: rank against captions with the local embedding model when installed, otherwise pick evenly spaced frames",
+        help="Skip the decision model, Gemini, and speech-to-text: rank against captions with the local embedding model when installed, otherwise pick evenly spaced frames; the video and captions still come from YouTube",
     )
     vision.add_argument(
-        "--auto-clean",
-        action=argparse.BooleanOptionalAction,
-        help="Delete the downloaded video and candidate frames after processing (default: on); with --no-auto-clean they stay in a work folder beside picks.json",
+        "--keep-work-files",
+        action="store_true",
+        default=None,
+        help="Keep the downloaded video and the frames it chose from, in a work folder beside picks.json, instead of deleting them after picking",
     )
     download = video_parser.add_argument_group("download")
     download.add_argument(
@@ -170,7 +332,7 @@ def _add_video_command(subparsers: argparse._SubParsersAction) -> None:
         nargs="?",
         const="video",
         choices=("video", "audio", "frames", "keyframes"),
-        help="Save to the working directory, under the title, channel, quality, and range: the video with its sound as an mp4; with audio, the sound alone as an m4a; with frames, a folder of JPEGs, one per visible change, named by time; with keyframes, a folder of every keyframe. What is already there for the same request comes back as it is, which `reused` reports",
+        help="Save to the working directory, under the title, channel, quality, range, and ID: the video with its sound as an mp4; with audio, the sound alone as an m4a; with frames, the JPEGs that --at or --every chooses, named by time; with keyframes, a folder of every keyframe. What is already there for the same request comes back as it is, which `reused` reports",
     )
     download.add_argument(
         "--quality",
@@ -180,14 +342,14 @@ def _add_video_command(subparsers: argparse._SubParsersAction) -> None:
     download.add_argument(
         "--at",
         nargs="+",
-        action="extend",
+        action=ExtendValues,
         metavar="TIME",
         help="With --download frames, save the first frame at or after each TIME, keyframe or not, as its own JPEG named by its time, instead of a folder",
     )
     download.add_argument(
         "--every",
-        metavar="TIME",
-        help="With --download frames, save the first frame at or after every TIME, such as 10 or 0.5 seconds, from --start to --end, keyframe or not, as a folder of JPEGs named by time; a rerun fetches only the frames that are missing or no longer full size",
+        metavar=f"{commands.EVERY_CHANGE}|TIME",
+        help=f"With --download frames, save a folder of JPEGs named by time, from --start to --end: {commands.EVERY_CHANGE} keeps one keyframe per visible change, which downloads that part of the video; a TIME such as 10 or 0.5 seconds keeps the first frame at or after every such interval, keyframe or not, fetching little more than those frames, and a rerun fetches only the ones missing or no longer full size",
     )
     span = video_parser.add_argument_group("range")
     span.add_argument(
@@ -212,6 +374,7 @@ def _add_video_command(subparsers: argparse._SubParsersAction) -> None:
     comments.add_argument(
         "--comment-limit",
         type=int,
+        metavar="N",
         help=f"Top-level comments to fetch before filtering (1-{MAX_COMMENT_LIMIT}; default: {DEFAULT_COMMENT_LIMIT})",
     )
     metadata = video_parser.add_argument_group("metadata")
@@ -233,6 +396,7 @@ def _add_search_command(subparsers: argparse._SubParsersAction) -> None:
     search_parser = subparsers.add_parser(
         "search",
         help="Search videos or transcript chunks across YouTube or within channels",
+        description=f"Search videos across YouTube or within channels, or what is said in them.\n\n{SEARCH_EXAMPLES}\n\nShort, very long, and little-seen videos are left out by default. A date filter or recency sort is slower, since it looks up each video.",
     )
     search_parser.add_argument(
         "queries",
@@ -243,13 +407,13 @@ def _add_search_command(subparsers: argparse._SubParsersAction) -> None:
     search_parser.add_argument(
         "--semantic",
         choices=("chunk", "video"),
-        help="Rank caption chunks by meaning with embeddings, and return the chunks or their videos",
+        help="Rank captions by meaning with embeddings, in chunks, overlapping stretches of a few sentences, and return the chunks or their videos",
     )
     search_parser.add_argument(
         "--in-channels",
         dest="channels",
         nargs="+",
-        action="extend",
+        action=ExtendValues,
         default=[],
         metavar="CHANNEL",
         help="Search only these channels' uploads; URLs, handles, or IDs",
@@ -289,7 +453,8 @@ def _add_search_command(subparsers: argparse._SubParsersAction) -> None:
     search_parser.add_argument(
         "--uploaded-after",
         default=None,
-        help="Only include videos uploaded on or after YYYY-MM-DD",
+        metavar="YYYY-MM-DD",
+        help="Only include videos uploaded on or after this date",
     )
     search_parser.add_argument(
         "--days",
@@ -340,7 +505,9 @@ def _add_search_command(subparsers: argparse._SubParsersAction) -> None:
 
 def _add_channel_command(subparsers: argparse._SubParsersAction) -> None:
     channel_parser = subparsers.add_parser(
-        "channel", help="List recent videos from a YouTube channel"
+        "channel",
+        help="List recent videos from a YouTube channel",
+        description=f"List a channel's recent videos.\n\n{CHANNEL_EXAMPLES}",
     )
     channel_parser.add_argument(
         "channel_ref",
@@ -351,10 +518,14 @@ def _add_channel_command(subparsers: argparse._SubParsersAction) -> None:
         "--last",
         type=int,
         default=DEFAULT_LAST_VIDEOS,
-        help="Return the latest N videos",
+        metavar="N",
+        help="Return the latest N videos (default: %(default)s)",
     )
     channel_parser.add_argument(
-        "--days", type=int, help="Return videos uploaded in the last N days"
+        "--days",
+        type=int,
+        metavar="N",
+        help="Return every video uploaded in the last N days instead",
     )
     channel_parser.set_defaults(handler=commands.channel)
 

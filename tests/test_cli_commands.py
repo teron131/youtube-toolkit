@@ -70,7 +70,7 @@ def test_parser_normalizes_string_arguments_before_handlers() -> None:
     )
     unmatched_quote_args = build_parser().parse_args(["search", "'earnings"])
 
-    assert video_args.video_ref == "https://www.youtube.com/watch?v=JpSHyEIZ_bo"
+    assert video_args.video_refs == ["https://www.youtube.com/watch?v=JpSHyEIZ_bo"]
     assert video_args.comments == "pricing"
     assert search_args.queries == ["agent memory", "langgraph"]
     assert search_args.semantic == "video"
@@ -105,6 +105,11 @@ def test_video_command_saves_metadata_alone_without_part_flags(
                     {"title": "Demo", "start_time": 60},
                 ],
                 "formats": [{"format_id": "provider-internal"}],
+                "width": 2560,
+                "height": 1440,
+                "fps": 60,
+                "tags": ["TAG"],
+                "heatmap": [{"start_time": 0.0, "end_time": 1.2, "value": 1.0}],
             }
 
     monkeypatch.setattr(commands, "YtDlpClient", FakeClient)
@@ -132,11 +137,164 @@ def test_video_command_saves_metadata_alone_without_part_flags(
         "like_count": 1_200,
         "description": "Video description",
         "thumbnail": "https://example.com/thumbnail.jpg",
+        "width": 2560,
+        "height": 1440,
+        "fps": 60.0,
+        "tags": ["TAG"],
         "chapters": [
             {"title": "Introduction", "start_seconds": 0.0, "end_seconds": 60.0},
             {"title": "Demo", "start_seconds": 60.0, "end_seconds": None},
         ],
+        "most_replayed": [{"start_seconds": 0.0, "end_seconds": 1.2, "intensity": 1.0}],
     }
+
+
+def test_several_videos_come_back_as_a_list_and_one_that_fails_leaves_the_others(
+    monkeypatch, tmp_path, capsys
+) -> None:
+    looked_up = []
+
+    class FakeClient:
+        def metadata(self, video_ref: str, *, streams: bool) -> dict[str, object]:
+            looked_up.append(video_ref)
+            if video_ref == "dQw4w9WgXcQ":
+                raise RuntimeError("Video unavailable")
+            return {"id": video_ref, "title": "TITLE"}
+
+    monkeypatch.setattr(commands, "YtDlpClient", FakeClient)
+    refs = ["https://youtu.be/JpSHyEIZ_bo, dQw4w9WgXcQ", "JpSHyEIZ_bo 5Bmp9cz1JN8"]
+
+    assert main(["video", *refs]) == 1
+
+    captured = capsys.readouterr()
+    first, failed, last = json.loads(captured.out)
+    assert first["url"] == "https://www.youtube.com/watch?v=JpSHyEIZ_bo"
+    assert Path(first["metadata"]["path"]).parent.name == "TITLE_JpSHyEIZ_bo"
+    assert failed == {
+        "url": "https://www.youtube.com/watch?v=dQw4w9WgXcQ",
+        "error": "Video unavailable",
+    }
+    assert Path(last["metadata"]["path"]).parent.name == "TITLE_5Bmp9cz1JN8"
+    assert sorted(looked_up) == ["5Bmp9cz1JN8", "JpSHyEIZ_bo", "dQw4w9WgXcQ"]
+    assert "error: 1 of 3 videos failed" in captured.err
+    assert main(["video", "dQw4w9WgXcQ", "dQw4w9WgXcQ"]) == 1
+    assert "error: Video unavailable" in capsys.readouterr().err
+    looked_up.clear()
+    assert main(["video", "JpSHyEIZ_bo", "not a video"]) == 1
+    assert "Could not find a YouTube video ID in 'not'" in capsys.readouterr().err
+    assert looked_up == []
+
+
+def test_all_of_several_videos_failing_still_lists_each_error(
+    monkeypatch, capsys
+) -> None:
+    class FakeClient:
+        def metadata(self, video_ref: str, *, streams: bool) -> dict[str, object]:
+            raise RuntimeError(f"{video_ref} unavailable")
+
+    monkeypatch.setattr(commands, "YtDlpClient", FakeClient)
+
+    assert main(["video", "JpSHyEIZ_bo", "dQw4w9WgXcQ"]) == 1
+
+    captured = capsys.readouterr()
+    assert [result["error"] for result in json.loads(captured.out)] == [
+        "JpSHyEIZ_bo unavailable",
+        "dQw4w9WgXcQ unavailable",
+    ]
+    assert "error: 2 of 2 videos failed" in captured.err
+
+
+@pytest.mark.parametrize(
+    ("arguments", "message"),
+    [
+        (
+            ["video", "JpSHyEIZ_bo", "--transcirpt"],
+            "unrecognized arguments: --transcirpt; did you mean --transcript?",
+        ),
+        (
+            ["video", "JpSHyEIZ_bo", "-transcript"],
+            "unrecognized arguments: -transcript; did you mean --transcript?",
+        ),
+        (
+            ["video", " , "],
+            "argument url: expected at least one value",
+        ),
+        (
+            ["video", "JpSHyEIZ_bo", "--trans"],
+            "unrecognized arguments: --trans; did you mean --transcript or --translate?",
+        ),
+        (
+            ["video", "JpSHyEIZ_bo", "--transcript", "dQw4w9WgXcQ"],
+            "give every url together, before the options",
+        ),
+        (
+            ["video", "--at", "1:15", "JpSHyEIZ_bo", "--download", "frames"],
+            "required: url; put it before the options",
+        ),
+        (
+            ["video", "JpSHyEIZ_bo", "--download", "--start", "1", "--start", "2"],
+            "argument --start: given more than once",
+        ),
+    ],
+)
+def test_mistyped_misplaced_and_repeated_arguments_are_named(
+    capsys, arguments, message
+) -> None:
+    with pytest.raises(SystemExit) as error:
+        main(arguments)
+
+    assert error.value.code == 2
+    assert message in capsys.readouterr().err
+
+
+@pytest.mark.parametrize(
+    "written",
+    [
+        ["A", "B"],
+        ["A B"],
+        ["A, B"],
+        ["A,B,"],
+        ["A\nB\n"],
+    ],
+)
+def test_several_values_can_be_written_apart_or_together(written) -> None:
+    parser = build_parser()
+
+    def parse(*arguments: str, first: str, second: str) -> argparse.Namespace:
+        values = [text.replace("A", first).replace("B", second) for text in written]
+        return parser.parse_args([*arguments, *values])
+
+    videos = ["JpSHyEIZ_bo", "https://youtu.be/dQw4w9WgXcQ?t=10"]
+    parsed = parse("video", first=videos[0], second=videos[1])
+    assert parsed.video_refs == videos
+    parsed = parse("video", videos[0], "--at", first="1:15", second="4:02")
+    assert parsed.at == ["1:15", "4:02"]
+    parsed = parse("search", "q", "--in-channels", first="@x", second="UCy")
+    assert parsed.channels == ["@x", "UCy"]
+    parsed = parse("search", "q", "--in-channels", "@w", first="@x", second="UCy")
+    assert parsed.channels == ["@w", "@x", "UCy"]
+
+
+def test_text_that_can_hold_spaces_and_commas_stays_whole() -> None:
+    parsed = build_parser().parse_args(["search", "a, b", "--include-titles", "c, d"])
+
+    assert parsed.queries == ["a, b"]
+    assert parsed.include_title == ["c, d"]
+
+
+@pytest.mark.parametrize(
+    "written",
+    [
+        ["-bSHyEIZ_bo", "dQw4w9WgXcQ"],
+        ["dQw4w9WgXcQ", "-bSHyEIZ_bo"],
+        ["-bSHyEIZ_bo,dQw4w9WgXcQ"],
+    ],
+)
+def test_a_video_id_can_start_with_a_dash(written) -> None:
+    parsed = build_parser().parse_args(["video", *written, "--transcript"])
+
+    assert sorted(parsed.video_refs) == ["-bSHyEIZ_bo", "dQw4w9WgXcQ"]
+    assert parsed.transcript
 
 
 @pytest.fixture
@@ -147,7 +305,7 @@ def comment_response(monkeypatch):
 
     def run(command, **_kwargs):
         calls.append(command)
-        return SimpleNamespace(returncode=0, stdout=json.dumps(payload))
+        return SimpleNamespace(returncode=0, stdout=json.dumps(payload), stderr="")
 
     monkeypatch.setattr("youtube_toolkit.youtube.client.subprocess.run", run)
     return payload, calls
@@ -695,7 +853,7 @@ def test_video_summary_alone_gives_only_the_summary(
         (["--metadata", "--fresh"], "--fresh requires --transcript, --summary"),
         (["--comment-limit", "5"], "--comment-limit requires --comments"),
         (["--transcript", "--max-frames", "5"], "--max-frames requires --vision"),
-        (["--no-auto-clean"], "--auto-clean requires --vision"),
+        (["--keep-work-files"], "--keep-work-files requires --vision"),
         (["--quality", "720p"], "--quality requires --download"),
         (
             ["--download", "audio", "--quality", "720p"],
@@ -715,6 +873,15 @@ def test_video_summary_alone_gives_only_the_summary(
         (
             ["--download", "frames", "--every", "0"],
             "--every must be longer than 0 seconds",
+        ),
+        (
+            ["--download", "frames", "--every", "chnage"],
+            "--every takes change or an interval such as 10 or 0.5 seconds, not 'chnage'",
+        ),
+        (["--download", "frames"], "--download frames needs to know which frames"),
+        (
+            ["--download", "keyframes", "--every", "change"],
+            "--every applies only to --download frames",
         ),
         (["--download", "keyframes", "--at", "1:00"], "only to --download frames"),
         (["--download", "frames", "--at", "1:00", "--end", "2:00"], "--start or --end"),
@@ -747,9 +914,9 @@ def downloads(monkeypatch):
     calls = []
 
     class Client:
-        def metadata(self, _video_ref, *, streams):
+        def metadata(self, video_ref, *, streams):
             assert streams
-            return DOWNLOAD_METADATA
+            return {**DOWNLOAD_METADATA, "id": video_ref}
 
         def download_media(self, metadata, path, **options):
             calls.append((metadata, path, options))
@@ -779,7 +946,7 @@ def test_a_video_downloads_whole_at_1080p_under_its_title_and_channel(
 ) -> None:
     assert main(["video", "JpSHyEIZ_bo", "--download"]) == 0
 
-    path = tmp_path / "Ray_tracing_Example_Channel_1080p.mp4"
+    path = tmp_path / "Ray_tracing_Example_Channel_1080p_JpSHyEIZ_bo.mp4"
     assert json.loads(capsys.readouterr().out) == {
         "download": {"path": str(path), "bytes": len(b"media"), "reused": False}
     }
@@ -804,7 +971,10 @@ def test_a_range_of_sound_downloads_alone_and_stops_at_the_videos_end(
 
     assert main(["video", "JpSHyEIZ_bo", *arguments]) == 0
 
-    path = tmp_path / "Ray_tracing_Example_Channel_00h01m15.000s_00h05m00.000s.m4a"
+    path = (
+        tmp_path
+        / "Ray_tracing_Example_Channel_00h01m15.000s_00h05m00.000s_JpSHyEIZ_bo.m4a"
+    )
     assert json.loads(capsys.readouterr().out) == {
         "download": {"path": str(path), "bytes": len(b"media"), "reused": False}
     }
@@ -824,7 +994,8 @@ def test_an_earlier_download_comes_back_reused_unless_fresh(
         lambda _path: {"video": 60.0, "audio": 60.0},
     )
     earlier = (
-        tmp_path / "Ray_tracing_Example_Channel_720p_00h01m00.000s_00h02m00.000s.mp4"
+        tmp_path
+        / "Ray_tracing_Example_Channel_720p_00h01m00.000s_00h02m00.000s_JpSHyEIZ_bo.mp4"
     )
     earlier.write_bytes(b"earlier")
     clip = ["video", "JpSHyEIZ_bo", "--download", "--quality", "720p"]
@@ -838,8 +1009,8 @@ def test_an_earlier_download_comes_back_reused_unless_fresh(
     assert main([*clip[:-1], "2:01"]) == 0
     assert main(["video", "JpSHyEIZ_bo", "--download", "--quality", "360p"]) == 0
     assert [path.name for _, path, _ in downloads] == [
-        "Ray_tracing_Example_Channel_720p_00h01m00.000s_00h02m01.000s.mp4",
-        "Ray_tracing_Example_Channel_360p.mp4",
+        "Ray_tracing_Example_Channel_720p_00h01m00.000s_00h02m01.000s_JpSHyEIZ_bo.mp4",
+        "Ray_tracing_Example_Channel_360p_JpSHyEIZ_bo.mp4",
     ]
     capsys.readouterr()
     assert main([*clip, "--fresh"]) == 0
@@ -848,16 +1019,36 @@ def test_an_earlier_download_comes_back_reused_unless_fresh(
     assert downloads[-1][2]["overwrite"] is True
 
 
+def test_videos_of_one_title_and_channel_download_to_their_own_files(
+    capsys, tmp_path, downloads
+) -> None:
+    command = ["video", "JpSHyEIZ_bo", "dQw4w9WgXcQ", "--download", "audio"]
+    paths = [
+        tmp_path / f"Ray_tracing_Example_Channel_{video_id}.m4a"
+        for video_id in ("JpSHyEIZ_bo", "dQw4w9WgXcQ")
+    ]
+
+    assert main(command) == 0
+
+    results = json.loads(capsys.readouterr().out)
+    assert [result["download"]["path"] for result in results] == list(map(str, paths))
+    assert [result["download"]["reused"] for result in results] == [False, False]
+    assert [path for _, path, _ in downloads] == paths
+    assert main(command) == 0
+    results = json.loads(capsys.readouterr().out)
+    assert [result["download"]["reused"] for result in results] == [True, True]
+
+
 @pytest.mark.parametrize(
     ("kind", "name", "held"),
     [
-        ("video", "1080p_00h01m00.000s_00h02m00.000s.mp4", {"video": 60.0}),
+        ("video", "1080p_00h01m00.000s_00h02m00.000s_JpSHyEIZ_bo.mp4", {"video": 60.0}),
         (
             "video",
-            "1080p_00h01m00.000s_00h02m00.000s.mp4",
+            "1080p_00h01m00.000s_00h02m00.000s_JpSHyEIZ_bo.mp4",
             {"video": 60.0, "audio": 12.0},
         ),
-        ("audio", "00h01m00.000s_00h02m00.000s.m4a", {}),
+        ("audio", "00h01m00.000s_00h02m00.000s_JpSHyEIZ_bo.m4a", {}),
     ],
 )
 def test_an_earlier_range_missing_part_of_a_stream_downloads_again(
@@ -969,7 +1160,7 @@ def test_a_range_that_holds_nothing_fails_before_downloading(
     [([], True), (["--quality", "480p"], False), (["--end", "1:00"], True)],
 )
 def test_vision_picks_from_a_video_downloaded_at_720p_or_more_over_its_range(
-    monkeypatch, downloads, arguments, reused
+    monkeypatch, capsys, downloads, arguments, reused
 ) -> None:
     from youtube_toolkit import vision as vision_package
 
@@ -982,13 +1173,12 @@ def test_vision_picks_from_a_video_downloaded_at_720p_or_more_over_its_range(
 
     monkeypatch.setattr(commands, "require_vision", lambda: None)
     monkeypatch.setattr(vision_package, "sample_vision", sample_vision)
-    args = build_parser().parse_args(
-        ["video", "JpSHyEIZ_bo", "--download", "--vision", *arguments]
-    )
+    arguments = ["video", "JpSHyEIZ_bo", "--download", "--vision", *arguments]
 
-    result = commands.video(args)
+    assert main(arguments) == 0
 
-    assert received == [Path(result["download"]["path"]) if reused else None]
+    path = json.loads(capsys.readouterr().out)["download"]["path"]
+    assert received == [Path(path) if reused else None]
 
 
 @pytest.fixture
@@ -1020,12 +1210,13 @@ def test_frames_download_into_a_folder_named_by_quality_kind_and_range(
     capsys, tmp_path, downloads, frame_extraction
 ) -> None:
     clip = ["video", "JpSHyEIZ_bo", "--download", "frames", "--quality", "720p"]
-    clip += ["--start", "1:00", "--end", "2:00"]
+    clip += ["--every", "change", "--start", "1:00", "--end", "2:00"]
 
     assert main(clip) == 0
 
     folder = (
-        tmp_path / "Ray_tracing_Example_Channel_720p_frames_00h01m00.000s_00h02m00.000s"
+        tmp_path
+        / "Ray_tracing_Example_Channel_720p_frames_00h01m00.000s_00h02m00.000s_JpSHyEIZ_bo"
     )
     assert json.loads(capsys.readouterr().out) == {
         "download": {"path": str(folder), "frames": 2, "reused": False}
@@ -1050,14 +1241,18 @@ def test_frames_download_into_a_folder_named_by_quality_kind_and_range(
     }
     assert len(downloads) == 1
     assert main(["video", "JpSHyEIZ_bo", "--download", "keyframes"]) == 0
-    assert (tmp_path / "Ray_tracing_Example_Channel_1080p_keyframes").is_dir()
+    assert (
+        tmp_path / "Ray_tracing_Example_Channel_1080p_keyframes_JpSHyEIZ_bo"
+    ).is_dir()
     assert frame_extraction[-1] == (0.0, 300, (1920, 1080), False)
 
 
 def test_frames_at_given_times_download_together_and_come_back_when_present(
     monkeypatch, capsys, tmp_path, downloads
 ) -> None:
-    earlier = tmp_path / "Ray_tracing_Example_Channel_360p_00h01m15.000s.jpg"
+    earlier = (
+        tmp_path / "Ray_tracing_Example_Channel_360p_00h01m15.000s_JpSHyEIZ_bo.jpg"
+    )
     Image.new("RGB", (640, 360), "red").save(earlier)
     earlier_bytes = earlier.read_bytes()
     monkeypatch.setattr(commands, "require_vision", lambda: None)
@@ -1087,9 +1282,9 @@ def test_frames_at_given_times_download_together_and_come_back_when_present(
 
     results = json.loads(capsys.readouterr().out)["download"]
     assert [Path(result["path"]).name for result in results] == [
-        "Ray_tracing_Example_Channel_360p_00h00m30.000s.jpg",
-        "Ray_tracing_Example_Channel_360p_00h01m15.000s.jpg",
-        "Ray_tracing_Example_Channel_360p_00h04m59.000s.jpg",
+        "Ray_tracing_Example_Channel_360p_00h00m30.000s_JpSHyEIZ_bo.jpg",
+        "Ray_tracing_Example_Channel_360p_00h01m15.000s_JpSHyEIZ_bo.jpg",
+        "Ray_tracing_Example_Channel_360p_00h04m59.000s_JpSHyEIZ_bo.jpg",
     ]
     assert [result["reused"] for result in results] == [False, True, False]
     [(_, _, options)] = downloads
@@ -1162,7 +1357,7 @@ def test_frames_at_an_interval_are_fetched_again_only_once_missing_or_cropped(
     command += ["--every", "2.5", "--start", "2", "--end", "20"]
     folder = (
         tmp_path
-        / "Ray_tracing_Example_Channel_360p_every2.5s_00h00m02.000s_00h00m20.000s"
+        / "Ray_tracing_Example_Channel_360p_every2.5s_00h00m02.000s_00h00m20.000s_JpSHyEIZ_bo"
     )
 
     def shades() -> dict[str, int]:
@@ -1377,7 +1572,7 @@ def test_video_help_names_the_positional_url(capsys) -> None:
     assert "usage: youtube video [-h] [--transcript] [--timestamps]" in " ".join(
         output.split()
     )
-    assert "YouTube video URL or ID" in output
+    assert "YouTube video URLs or IDs" in output
     assert "video_ref" not in output
 
 

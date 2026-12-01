@@ -1,22 +1,26 @@
 ---
 name: youtube
-description: Use the YouTube toolkit to search videos, list channel uploads, search comment text, read transcripts and metadata, extract visual context, and download videos, their sound, or their frames, with each video's results saved as files in the working directory.
+description: Use the YouTube toolkit to search videos, list channel uploads, search comment text, read transcripts and metadata, extract visual context, scan long videos, and download videos, their sound, or their frames, for one video or many at once, with each video's results saved as files in the working directory.
 ---
 
 # YouTube
 
-Run the installed `youtube` CLI from the task's directory; it saves what it fetches under `.youtube-toolkit/` there, which Git ignores. To test changes to the toolkit itself, run `uv run youtube` in its checkout. Commands print JSON to stdout, except `doctor`; stderr gets errors and `youtube:` lines naming each step as it starts or warning that lookups failed and a search may be missing videos. `youtube` commands share one limit on how many YouTube lookups run at once, so starting many together makes them wait for their turn, saying so on stderr, rather than finish sooner; give one `search` several queries instead of running a search per query.
+Run the installed `youtube` CLI from the task's directory; it saves what it fetches under `.youtube-toolkit/` there, which Git ignores. To test changes to the toolkit itself, run `uv run youtube` in its checkout. Commands print JSON to stdout, except `doctor`; stderr gets errors and `youtube:` lines naming each step as it starts or warning that lookups failed and a search may be missing videos.
 
-Pass a video as its 11-character ID or any YouTube URL, and always quote URLs: zsh rejects an unquoted `?`, and any shell cuts the command at `&`. An ID starting with `-` reads as an option, so pass it as a URL.
+Give one `video` command all the videos and one `search` all the queries, rather than looping over them. All `youtube` commands share one limit on how many lookups run at once, so starting many together only makes them wait, saying so on stderr. For the same reason, use these commands instead of calling `yt-dlp`, whose requests skip that limit and can get the machine blocked.
+
+When YouTube blocks this machine, the command stops asking and its error says YouTube is refusing lookups. Wait, up to an hour or more, and do not retry in a loop or go around it.
+
+Quote URLs: zsh rejects an unquoted `?`, and any shell cuts the command at `&`. An ID starting with `--` reads as an option, so pass it as a URL.
 
 Every command and flag; an option nested inside a flag's brackets needs that flag:
 
 ```text
-youtube video URL_OR_ID
+youtube video URL_OR_ID ...
         [--transcript [--timestamps] [--refine] [--stt] [--translate [LANGUAGE]]]
         [--summary [LANGUAGE] [--stt] [--translate [LANGUAGE]]]
-        [--vision [--max-frames N] [--rows N] [--columns N] [--resolution 360p|540p|720p] [--no-timestamp-annotation] [--min-gap SECONDS] [--min-similarity COSINE] [--local-only] [--no-auto-clean] [--start TIME] [--end TIME]]
-        [--download [video|audio|frames|keyframes] [--quality 360p|480p|720p|1080p|1440p|2160p|4320p] [--at TIME ... | --every TIME] [--start TIME] [--end TIME]]
+        [--vision [--max-frames N] [--rows N] [--columns N] [--resolution 360p|540p|720p] [--no-timestamp-annotation] [--min-gap SECONDS] [--min-similarity COSINE] [--local-models-only] [--keep-work-files] [--start TIME] [--end TIME]]
+        [--download [video|audio|frames|keyframes] [--quality 360p|480p|720p|1080p|1440p|2160p|4320p] [--at TIME ... | --every change|TIME] [--start TIME] [--end TIME]]
         [--comments [QUERY] [--comment-limit N]]
         [--metadata]
         [--fresh]
@@ -38,13 +42,26 @@ youtube doctor
 ```bash
 youtube video URL_OR_ID --transcript --summary --vision --comments "QUERY" --metadata
 youtube video URL_OR_ID
+youtube video URL_OR_ID URL_OR_ID URL_OR_ID --transcript
+youtube video "URL_OR_ID, URL_OR_ID" --metadata
 ```
 
 | Argument | Required | Default | What it does |
 | --- | --- | --- | --- |
-| `URL_OR_ID` | Required |  | The video, as its 11-character ID or any YouTube URL. |
+| `URL_OR_ID ...` | Required |  | One video or more, each an 11-character ID or any YouTube URL, as separate arguments or in one string apart by spaces, commas, or lines; `--at` and `--in-channels` take theirs the same ways. Put them first, since an option that takes values, such as `--at` or `--translate`, reads what follows it as its own. |
 
-`video` saves the parts its flags name as files in the video's folder, `.youtube-toolkit/videos/TITLE_ID/`, and prints each file's `path` with a few facts, keyed as `transcript`, `summary`, `vision`, `download`, `comments`, and `metadata`, or the metadata alone without flags; combine flags to get several parts from one call. The output stays short however long the content, so check `characters` and read a long file in pieces with `sed`, `grep`, or `jq` rather than all at once. Transcripts, rewrites, summaries, and screenshot picks made earlier with the same options come back at once and free, with `reused: true`; `--fresh` makes every part of the call afresh. Options for a part, such as `--timestamps`, require its flag; `--stt` and `--translate` also work with `--summary`, and `--start` and `--end` with `--vision`.
+`video` saves the parts its flags name as files in each video's folder, `.youtube-toolkit/videos/TITLE_ID/`, and prints each file's `path` with a few facts, keyed as `transcript`, `summary`, `vision`, `download`, `comments`, and `metadata`, or the metadata alone without flags; combine flags to get several parts from one call. The output stays short however long the content, so check `characters` and read a long file in pieces with `sed`, `grep`, or `jq` rather than all at once. Transcripts, rewrites, summaries, and screenshot picks made earlier with the same options come back at once and free, with `reused: true`; `--fresh` makes every part of the call afresh. Options for a part, such as `--timestamps`, require its flag; `--stt` and `--translate` also work with `--summary`, and `--start` and `--end` with `--vision`.
+
+One video prints an object; several print a list, in the order given and without repeats:
+
+```text
+{"transcript": {"path": ..., "characters": ...}}
+
+[{"url": "https://www.youtube.com/watch?v=ID", "transcript": {"path": ..., "characters": ...}},
+ {"url": "https://www.youtube.com/watch?v=ID", "error": "..."}]
+```
+
+A video that fails leaves the others running, but the command then exits 1, after printing the whole list: use the entries without `error`. Run it again for the failed ones: transcripts, summaries, screenshots, and downloads already saved are reused. The options apply to every video, so give videos that need different times their own commands.
 
 ### Transcript
 
@@ -95,8 +112,8 @@ youtube video URL_OR_ID --transcript --vision --timestamps
 | `--no-timestamp-annotation` | Optional | Off: each screenshot shows its time beneath | Leaves the times out of the collages. |
 | `--min-gap SECONDS` | Optional | 10 | Keeps screenshots at least that far apart. |
 | `--min-similarity COSINE` | Optional | Tuned for the ranking model | Sets how closely a frame must match the speech when embeddings rank, from -1 to 1. |
-| `--local-only` | Optional | Off | Skips the decision model, the embedding API, and speech-to-text, ranking against captions with the local embedding model or else taking evenly spaced frames. |
-| `--no-auto-clean` | Optional | Off: files are deleted | Keeps the downloaded video and candidate frames in a `work` folder beside `picks.json`. |
+| `--local-models-only` | Optional | Off | Skips the decision model, the embedding API, and speech-to-text, ranking against captions with the local embedding model or else taking evenly spaced frames; the video and captions still come from YouTube. |
+| `--keep-work-files` | Optional | Off: files are deleted | Keeps the downloaded video and candidate frames in a `work` folder beside `picks.json`. |
 | `--start TIME`, `--end TIME` | Optional | The whole video | Picks screenshots only from that part, given as seconds, `MM:SS`, or `HH:MM:SS`, with a fraction if needed such as `1:15.25`, and downloads only that part. |
 
 Use `--vision` when pictures add context, and read the collages alongside the transcript, or open the screenshots one by one from `picks.json` when a collage is too small to read. A run usually takes a few minutes, mostly the download, and the defaults suit most videos; for one part of a long video, `--start` and `--end` make it faster and cheaper. To change only the layout, rerun with new `--rows`, `--columns`, or a resolution no higher than before, and the same other options: the earlier picks are laid out again, which takes seconds and costs nothing, and `--fresh` picks again instead. With `--transcript`, vision ranks against that same transcript.
@@ -106,25 +123,34 @@ Use `--vision` when pictures add context, and read the collages alongside the tr
 ```bash
 youtube video URL_OR_ID --download
 youtube video URL_OR_ID --download audio --start 1:15 --end 2:30
-youtube video URL_OR_ID --download frames --start 10:00 --end 15:00
+youtube video URL_OR_ID --download frames --every change --start 10:00 --end 15:00
 youtube video URL_OR_ID --download frames --at 1:15 4:02
 youtube video URL_OR_ID --download frames --every 10 --start 1:00:00 --end 2:00:00 --quality 360p
 ```
 
 | Option | Required | Default | What it does |
 | --- | --- | --- | --- |
-| `--download [video\|audio\|frames\|keyframes]` | Optional | Off; `video` when left out | Saves the video with its sound as an mp4, the sound alone as an m4a, a folder of JPEGs with one frame per visible change, or a folder of every keyframe, named for the title, channel, video quality, kind, and range in the working directory; `download` holds the file or folder `path`, its `bytes` or number of `frames`, and `reused` when an earlier download of the same request came back instead; a range missing part of its picture or sound is downloaded again. Frames are named by their time in the video, such as `00h01m02.812s.jpg`, so they list in time order. |
+| `--download [video\|audio\|frames\|keyframes]` | Optional | Off; `video` when left out | Saves the video with its sound as an mp4, the sound alone as an m4a, the JPEGs that `--every` or `--at` chooses, or a folder of every keyframe, named for the title, channel, video quality, kind, range, and, last, ID in the working directory; `download` holds the file or folder `path`, its `bytes` or number of `frames`, and `reused` when an earlier download of the same request came back instead; a range missing part of its picture or sound is downloaded again. Frames are named by their time in the video, such as `00h01m02.812s.jpg`, so they list in time order. |
 | `--quality 360p\|480p\|720p\|1080p\|1440p\|2160p\|4320p` | Optional | 1080p | Caps the video's resolution and sets the frames' size; the sound is the same at every level. The video is VP9, which QuickTime may not open. |
-| `--at TIME ...` | Optional | Off | With `--download frames`, saves the first frame at or after each time, keyframe or not, as its own JPEG named for the time instead of a folder; `download` is then a list with a `path` and `reused` per time. |
-| `--every TIME` | Optional | Off | With `--download frames`, saves the first frame at or after every TIME, such as `10` or `0.5` seconds, from `--start` to `--end`, up to 3600 of them, as a folder of JPEGs named by time; a rerun fetches only the frames that are missing or no longer full size. |
+| `--at TIME ...` | `--download frames` needs it or `--every` | Off | Saves the first frame at or after each time, keyframe or not, as its own JPEG named for the time instead of a folder; `download` is then a list with a `path` and `reused` per time. Takes no `--start` or `--end`. |
+| `--every change` | `--download frames` needs it or `--at` | Off | Saves one keyframe per visible change, from `--start` to `--end`, as one folder of JPEGs named by time; it downloads that part of the video to find them. |
+| `--every TIME` | `--download frames` needs it or `--at` | Off | Saves the first frame at or after every TIME, such as `10` or `0.5` seconds, keyframe or not, from `--start` to `--end`, up to 3600 of them, as one folder of JPEGs named by time, without downloading the rest. |
 | `--start TIME` | Optional | The beginning | Keeps the video from this time, as seconds, `MM:SS`, or `HH:MM:SS`, with a fraction if needed such as `1:15.25`; a video opens on the first frame at or after it. |
 | `--end TIME` | Optional | The end | Keeps the video up to this time. |
 
 Use it when the user wants the file itself, or to hand a video or its sound to another tool, such as a model that watches video: 360p or 480p uploads much faster and loses little for a model. For a source to edit, take the tallest quality the video has, even for a 1080p result, since YouTube gives its taller streams several times the bits; a 4K hour runs to about 10 GB, so fetch only the ranges you will use. With `--start` and `--end`, only that range is fetched, so take the times from the transcript to clip one moment. With `--vision`, a video downloaded at 720p or more over the same range is where the screenshots are picked from, so the video downloads once.
 
-To look through a video yourself, download its frames rather than `--vision`'s curated screenshots: `frames` keeps every visible change at full quality with no model involved, `keyframes` keeps every keyframe, blank and repeated ones included, and `--at` fetches the frames at times the transcript points to in seconds, without downloading the rest. Match frame names to transcript timestamps to see what was on screen as something was said.
+To look through a video yourself, download its frames rather than `--vision`'s curated screenshots: `frames --every change` keeps every visible change at full quality with no model involved, `keyframes` keeps every keyframe, blank and repeated ones included, and `frames --at` fetches the frames at times the transcript points to in seconds, without downloading the rest. Match frame names to transcript timestamps to see what was on screen as something was said.
 
-To find a moment in a long video, scan it with `--every` at a low quality, then scan closer around what you found, and download the range once its times are known. Crop and tile the frames yourself, such as to a score bar sixty to a sheet, and always into new files outside the frames folder: the full frames stay as they were, so a wrong box costs another crop and no download. Treat a downloaded video the same way, since cropping over it loses the rest of the picture until `--fresh` downloads it again.
+To find a moment in a long video without downloading it, scan it at a low quality, scan closer around what you found, then download the range:
+
+```bash
+youtube video URL_OR_ID --download frames --every 10 --start 1:00:00 --end 2:00:00 --quality 360p
+youtube video URL_OR_ID --download frames --every 0.5 --start 1:23:40 --end 1:24:10 --quality 720p
+youtube video URL_OR_ID --download video --quality 2160p --start 1:23:48 --end 1:24:06
+```
+
+The frames are exact and full size, and the toolkit never crops them. Crop and tile them yourself with FFmpeg or Pillow, for example to a score bar, sixty to a sheet, with each frame's time from its name, and save the result as new files outside the frames folder. A wrong crop then costs only another crop. If a scan stops partway, or frames were deleted or cropped in place, run the same command again: it fetches only those, for `--every` and `--at` alike. A downloaded video is not checked that way, so never crop over it; only `--fresh` brings it back.
 
 ### Comments
 
@@ -142,9 +168,16 @@ An empty list means no match in the sample, not on the whole video, so raise `--
 
 ### Metadata
 
+```bash
+youtube video URL_OR_ID --metadata
+jq '.most_replayed | map(select(.start_seconds > 60)) | sort_by(-.intensity) | .[:5]' PATH
+```
+
 | Option | Required | Default | What it does |
 | --- | --- | --- | --- |
-| `--metadata` | Optional | Off, but on when no other part is asked for | Adds the video's facts, including the description and `chapters`. |
+| `--metadata` | Optional | Off, but on when no other part is asked for | Saves the video's facts, including the description, `tags`, `chapters`, the largest picture as `width`, `height`, and `fps`, and the `most_replayed` spans. |
+
+The `most_replayed` spans cover the whole video, each with an `intensity` of up to 1, and are empty when the video has too few views. They show where viewers went back, which is where to scan first; skip the opening, which every viewer plays.
 
 ## Search
 
@@ -157,7 +190,7 @@ youtube search "agent memory" --semantic chunk --limit 5
 | Option | Required | Default | What it does |
 | --- | --- | --- | --- |
 | `QUERY ...` | Required, unless `--in-channels` is given without `--semantic` |  | Searches for each query and interleaves their results. |
-| `--semantic RESULT` | Optional | Off: YouTube's own search | Ranks caption passages by meaning with embeddings and returns the passages (`chunk`) or their videos (`video`). |
+| `--semantic RESULT` | Optional | Off: YouTube's own search | Ranks chunks of captions by meaning with embeddings and returns the chunks (`chunk`) or their videos (`video`). |
 | `--in-channels CHANNEL ...` | Optional | All of YouTube | Searches only these channels' uploads, each a URL, handle, or ID. |
 | `--limit N` | Optional | 10, or 30 inside channels | Returns at most N results. |
 | `--sort ORDER` | Optional | `relevance`, or `recency` inside channels without `--semantic` | Orders by `relevance`, `recency`, or `popularity`; a plain search across YouTube cannot sort by recency. |

@@ -99,11 +99,13 @@ class RunScreen(Screen[str | None]):
         elapsed = outputs.clock(time.monotonic() - self.started)
         if code == 0:
             self.outcome = f"done in {elapsed}"
-            await self._show_output(output)
         elif self.cancelled:
             self.outcome = f"cancelled after {elapsed}"
         else:
             self.outcome = f"failed after {elapsed}: {self.last_line}"
+        # A command of several videos prints its whole list even when some of them failed.
+        if output:
+            await self._show_output(output)
         self._show_status()
         self.refresh_bindings()
 

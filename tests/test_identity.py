@@ -1,5 +1,7 @@
 """YouTube reference parsing."""
 
+import pytest
+
 from youtube_toolkit.identity import (
     extract_channel_id,
     extract_video_id,
@@ -7,6 +9,7 @@ from youtube_toolkit.identity import (
     is_video_id,
     normalize_channel_url,
     normalize_youtube_url,
+    parse_video_ids,
 )
 
 
@@ -19,6 +22,14 @@ def test_extract_video_id_from_common_url_shapes() -> None:
     assert (
         extract_video_id("https://www.youtube.com/shorts/JpSHyEIZ_bo") == "JpSHyEIZ_bo"
     )
+
+
+def test_several_videos_come_back_once_each_and_one_that_is_none_is_named() -> None:
+    refs = ["JpSHyEIZ_bo", "dQw4w9WgXcQ", "https://youtu.be/JpSHyEIZ_bo"]
+
+    assert parse_video_ids(refs) == ["JpSHyEIZ_bo", "dQw4w9WgXcQ"]
+    with pytest.raises(ValueError, match="in 'and'"):
+        parse_video_ids(["JpSHyEIZ_bo", "and", "dQw4w9WgXcQ"])
 
 
 def test_video_and_channel_id_detectors() -> None:

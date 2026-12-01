@@ -466,7 +466,7 @@ def test_metadata_drops_machine_translated_captions(monkeypatch, tmp_path) -> No
     monkeypatch.setattr(
         "youtube_toolkit.youtube.client.subprocess.run",
         lambda command, **kwargs: SimpleNamespace(
-            returncode=0, stdout=json.dumps(response)
+            returncode=0, stdout=json.dumps(response), stderr=""
         ),
     )
 
