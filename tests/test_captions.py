@@ -629,7 +629,10 @@ def test_stt_without_any_route_keeps_caption_failure_without_audio_work(
         def download_transcription_audio(self, _metadata, _directory):
             pytest.fail("an unconfigured STT fallback must not download audio")
 
-    with pytest.raises(CaptionTranscriptUnavailable):
+    with pytest.raises(
+        CaptionTranscriptUnavailable,
+        match=r"has no captions\. Speech-to-text is not set up",
+    ):
         fetch_transcript("JpSHyEIZ_bo", client=FakeClient(), fresh=False)
     with pytest.raises(RuntimeError, match="Speech-to-text is not set up"):
         fetch_transcript("JpSHyEIZ_bo", stt="always", client=FakeClient(), fresh=False)

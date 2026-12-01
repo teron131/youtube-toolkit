@@ -851,6 +851,43 @@ def test_a_search_names_how_many_lookups_failed_and_why(monkeypatch, caplog) -> 
     )
 
 
+def test_a_search_counts_the_videos_each_rule_left_out(monkeypatch, caplog) -> None:
+    videos = {
+        "aaaaaaaaaaa": (600, 30_000),
+        "bbbbbbbbbbb": (600, 9_999),
+        "ccccccccccc": (179, 30_000),
+        "ddddddddddd": (600, 0),
+    }
+    monkeypatch.setattr(
+        search_discovery,
+        "fetch_channel_videos",
+        lambda channel_ref, *, options: {
+            "channel_handle": channel_ref,
+            "entries": [
+                {"id": video_id, "duration": duration, "view_count": views}
+                for video_id, (duration, views) in videos.items()
+            ],
+        },
+    )
+
+    with caplog.at_level("INFO"):
+        results = video_results(
+            SearchRequest(
+                queries=(),
+                channels=(ChannelTarget.from_ref("@OpenAI"),),
+                # The default order by upload date would look each video up.
+                sort="popularity",
+                min_views=10_000,
+                min_duration="3:00",
+            )
+        )
+
+    assert [result["video_id"] for result in results] == ["aaaaaaaaaaa"]
+    assert caplog.messages[-1] == (
+        "left out 3 of 4 videos: 2 under 10,000 views (--min-views), 1 shorter than 3:00 (--min-duration)"
+    )
+
+
 def test_a_search_fails_when_every_lookup_failed(monkeypatch) -> None:
     with pytest.raises(RuntimeError, match="2 of 2 video lookups failed"):
         search_with_refused_lookups(monkeypatch, "aaaaaaaaaaa", "ddddddddddd")

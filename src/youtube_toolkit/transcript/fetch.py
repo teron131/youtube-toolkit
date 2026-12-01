@@ -46,6 +46,7 @@ SUBTITLE_LANGUAGES = (
     "zh-CN",
     "zh",
 )
+STT_NOT_SET_UP = "Speech-to-text is not set up; `youtube doctor` names the next step"
 
 
 class TranscriptClient(Protocol):
@@ -96,17 +97,19 @@ def _fetch_document(
     if stt == "always":
         transcribe = _stt_transcriber()
         if transcribe is None:
-            raise RuntimeError(
-                "Speech-to-text is not set up; `youtube doctor` names the next step"
-            )
+            raise RuntimeError(STT_NOT_SET_UP)
         document = _fetch_stt_transcript(metadata, client=client, transcribe=transcribe)
     else:
         try:
             document = fetch_caption_transcript(metadata, languages=SUBTITLE_LANGUAGES)
-        except CaptionTranscriptUnavailable:
-            transcribe = None if stt == "never" else _stt_transcriber()
-            if transcribe is None:
+        except CaptionTranscriptUnavailable as error:
+            if stt == "never":
                 raise
+            transcribe = _stt_transcriber()
+            if transcribe is None:
+                raise CaptionTranscriptUnavailable(
+                    f"{error}. {STT_NOT_SET_UP}"
+                ) from error
             step("no captions to use, so transcribing the sound")
             document = _fetch_stt_transcript(
                 metadata, client=client, transcribe=transcribe

@@ -154,74 +154,67 @@ def filter_candidates(
     return [
         candidate
         for candidate in candidates
-        if passes_filters(candidate, resolved, allow_missing=allow_missing)
+        if left_out_reason(candidate, resolved, allow_missing=allow_missing) is None
     ]
 
 
-def passes_filters(
+def left_out_reason(
     candidate: dict[str, Any],
     resolved: ResolvedRequest,
     *,
-    allow_missing: bool,
-) -> bool:
-    """With allow_missing, absent view counts, durations, and upload dates pass so callers can fetch them before strict filtering."""
+    allow_missing: bool = False,
+) -> str | None:
+    """The first rule that leaves the candidate out, worded to follow a count, such as `under 10,000 views (--min-views)`, or None for one that is kept.
+
+    With allow_missing, absent view counts, durations, and upload dates are no reason, so callers can fetch them before strict filtering.
+    """
     request = resolved.request
 
     def checked(field: str) -> bool:
         return not allow_missing or candidate.get(field) is not None
 
-    view_count = candidate.get("view_count")
-    if (
-        request.min_views is not None
-        and checked("view_count")
-        and (not isinstance(view_count, int) or view_count < request.min_views)
-    ):
-        return False
+    if request.min_views is not None and checked("view_count"):
+        view_count = candidate.get("view_count")
+        if not isinstance(view_count, int):
+            return "without a view count (--min-views)"
+        if view_count < request.min_views:
+            return f"under {request.min_views:,} views (--min-views)"
 
-    duration = candidate.get("duration")
-    if (
-        resolved.min_duration_seconds is not None
-        and checked("duration")
-        and (
-            not isinstance(duration, int | float)
-            or duration < resolved.min_duration_seconds
-        )
-    ):
-        return False
-    if (
-        resolved.max_duration_seconds is not None
-        and checked("duration")
-        and (
-            not isinstance(duration, int | float)
-            or duration > resolved.max_duration_seconds
-        )
-    ):
-        return False
+    shortest, longest = resolved.min_duration_seconds, resolved.max_duration_seconds
+    if (shortest is not None or longest is not None) and checked("duration"):
+        duration = candidate.get("duration")
+        if not isinstance(duration, int | float):
+            return "without a length (--min-duration and --max-duration)"
+        if shortest is not None and duration < shortest:
+            return f"shorter than {request.min_duration} (--min-duration)"
+        if longest is not None and duration > longest:
+            return f"longer than {request.max_duration} (--max-duration)"
 
     if resolved.upload_cutoff is not None and not _may_be_uploaded_after(
         candidate, resolved.upload_cutoff, allow_missing=allow_missing
     ):
-        return False
+        return f"not uploaded since {resolved.upload_cutoff}"
 
     channel = channel_text(candidate)
     if not text_matches(channel, request.include_channel) or text_excluded(
         channel, request.exclude_channel
     ):
-        return False
+        return "by channel name"
 
     title = candidate.get("title")
     if not text_matches(title, request.include_title) or text_excluded(
         title, request.exclude_title
     ):
-        return False
+        return "by title"
 
     if (
         request.mode == "native"
         and candidate["source"] == "channel"
         and request.queries
+        and not any(text_matches(title, (query,)) for query in request.queries)
     ):
-        return any(text_matches(title, (query,)) for query in request.queries)
-    return True
+        return "without the query in the title"
+    return None
 
 
 def channel_text(candidate: dict[str, Any]) -> str:

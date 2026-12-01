@@ -204,7 +204,7 @@ youtube search "agent memory" --semantic chunk --limit 5
 | `--include-titles TEXT ...` | Optional | No filter | Keeps videos whose title contains every TEXT. |
 | `--exclude-titles TEXT ...` | Optional | No filter | Drops videos whose title contains any TEXT. |
 
-Override the view and length defaults when the task needs small or short videos. Date filters and recency sorting are slower because they fetch each video's metadata. Put the query before any option that takes a list, or it is read as one more item of the list.
+A `left out` line on stderr counts the videos that each rule removed from what YouTube returned, with the option to change. Override the view and length defaults when the task needs small or short videos, or when that line shows they removed what you were looking for. Date filters and recency sorting are slower because they fetch each video's metadata. Put the query before any option that takes a list, or it is read as one more item of the list.
 
 ## Channels
 

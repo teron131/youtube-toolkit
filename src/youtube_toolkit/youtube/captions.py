@@ -50,7 +50,7 @@ def fetch_caption_transcript(
     )
     if not segments:
         raise CaptionTranscriptUnavailable(
-            f"Caption track resolved from {caption_source}:{language}, but no transcript text was found"
+            f"The video's captions ({language}) are empty"
         )
 
     return TranscriptDocument(
@@ -87,10 +87,11 @@ def select_caption_track(
         if url is not None:
             return url, key, source_name
 
-    available_summary = ", ".join(sorted({*manual, *automatic})) or "none"
-    requested = ", ".join(languages)
+    available = ", ".join(sorted({*manual, *automatic}))
     raise CaptionTranscriptUnavailable(
-        f"No JSON3 caption track found for requested languages [{requested}]. Available languages: {available_summary}"
+        f"The video has no usable captions, only {available}"
+        if available
+        else "The video has no captions"
     )
 
 

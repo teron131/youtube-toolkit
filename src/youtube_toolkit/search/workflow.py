@@ -5,6 +5,7 @@ Native relevance keeps YouTube's order, while recency and popularity sort locall
 
 from __future__ import annotations
 
+from collections import Counter
 from functools import partial
 import logging
 from typing import Any
@@ -17,6 +18,7 @@ from .candidates import (
     VideoResult,
     dedupe_candidates,
     filter_candidates,
+    left_out_reason,
     popularity,
     rank_by_value,
     video_result,
@@ -36,6 +38,7 @@ def search_videos(request: SearchRequest) -> list[VideoResult] | list[ChunkResul
     collected = dedupe_candidates(collect_candidates(resolved))
     candidates = filter_candidates(collected, resolved)
     _report_failed_lookups(collected, passing=len(candidates))
+    _report_left_out(collected, resolved)
     if request.mode == "semantic":
         from .semantic import search_transcripts
 
@@ -112,6 +115,7 @@ def hydrate_candidates(
     """Flat listings can omit fields, so unknown values pass a lenient prefilter and only survivors missing a needed field are fetched.
 
     A newest-first listing under an upload cutoff is fetched in batches that stop at the first video older than the cutoff, and with `wanted`, batches stop once that many candidates pass the filters; candidates after the stop are dropped.
+    Candidates that the prefilter leaves out come last, only to be counted.
     Failed fetches leave candidates unhydrated for the strict filter to judge, with the error under "lookup_error".
     Hydrated candidates keep the raw response under "metadata" for later stages to reuse; it is fetched without stream addresses, so it is unfit for downloads.
     """
@@ -124,12 +128,7 @@ def hydrate_candidates(
     )
     lookups = sum(_missing(candidate, fields) for candidate in survivors)
     if lookups:
-        step(
-            "%d of %d results may pass the filters; looking up %d of them",
-            len(survivors),
-            len(candidates),
-            lookups,
-        )
+        step("looking up %d of %d videos found", lookups, len(candidates))
     client = YtDlpClient()
     hydrated: list[dict[str, Any]] = []
     for start in range(0, len(survivors), max(batch_size, 1)):
@@ -170,9 +169,30 @@ def hydrate_candidates(
             step("reached uploads before %s; no more lookups needed", stop_before)
             break
         if wanted is not None and len(filter_candidates(hydrated, resolved)) >= wanted:
-            step("%d results pass the filters; no more lookups needed", wanted)
+            step("%d videos to keep; no more lookups needed", wanted)
             break
-    return hydrated
+    survivor_ids = {candidate["id"] for candidate in survivors}
+    return [
+        *hydrated,
+        *(candidate for candidate in candidates if candidate["id"] not in survivor_ids),
+    ]
+
+
+def _report_left_out(
+    collected: list[dict[str, Any]], resolved: ResolvedRequest
+) -> None:
+    reasons = Counter(
+        "whose lookup failed" if "lookup_error" in candidate else reason
+        for candidate in collected
+        if (reason := left_out_reason(candidate, resolved)) is not None
+    )
+    if reasons:
+        step(
+            "left out %d of %d videos: %s",
+            reasons.total(),
+            len(collected),
+            ", ".join(f"{count} {reason}" for reason, count in reasons.most_common()),
+        )
 
 
 def _report_failed_lookups(collected: list[dict[str, Any]], *, passing: int) -> None:
