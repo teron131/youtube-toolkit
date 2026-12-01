@@ -63,12 +63,13 @@ def vision_health() -> str:
     """Name the route `youtube video --vision` would rank with, in its order of preference."""
     if not vision_available():
         return "not installed"
-    if decision := config.decision_config():
-        return f"available; ranks with {decision.model} at {decision.host}"
-    if config.gemini_embedding_key():
-        return "available; ranks with Gemini embeddings"
-    if local_embedding_installed():
-        return f"available; ranks with local {config.local_embedding_model()}"
+    ranker = config.vision_ranker(local_models_only=False)
+    if isinstance(ranker, config.DecisionConfig):
+        return f"available; ranks with {ranker.model} at {ranker.host}"
+    if ranker is not None:
+        if ranker.gemini_key:
+            return "available; ranks with Gemini embeddings"
+        return f"available; ranks with local {ranker.model}"
     return "available; picks by time slots until `youtube setup --decisions` or `--embeddings` saves a key, or youtube-toolkit[embeddings] is installed"
 
 

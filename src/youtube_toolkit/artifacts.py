@@ -1,4 +1,4 @@
-"""Everything the toolkit keeps lives under `.youtube-toolkit/` in the caller's working directory, which ignores itself in Git.
+"""Fetch records, reusable results, and working media live under `.youtube-toolkit/`, which ignores itself in Git.
 
 - `records/NAMESPACE/` holds each raw fetch as timestamped JSON, kept as history and never read back.
 - `videos/TITLE_ID/` holds a video's part files and the results later runs reuse; the title comes first so folders sort by it, and the folder is found by the video ID at its end, so it outlives a change of title.

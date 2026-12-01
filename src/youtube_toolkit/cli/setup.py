@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import getpass
 import sys
+from urllib.parse import urlsplit
 import warnings
 
 from .. import config
@@ -143,6 +144,15 @@ def _prompt(
     label = current or default
     if secret and not config.KEY_REFERENCE.fullmatch(current):
         label = "saved" if current else "not saved"
+    elif current and name.endswith("_BASE_URL"):
+        # A malformed saved endpoint must still be replaceable without printing it.
+        try:
+            endpoint = urlsplit(current)
+        except ValueError:
+            label = "saved"
+        else:
+            if endpoint.username is not None or endpoint.query or endpoint.fragment:
+                label = "saved"
     prompt = f"{name} [{label}]: "
     if secret:
         with warnings.catch_warnings():

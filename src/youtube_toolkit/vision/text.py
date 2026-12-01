@@ -1,4 +1,4 @@
-"""Filter usable speech and turn the timed transcript into keyword, sentence, and paragraph targets for embedding ranking."""
+"""Group timed speech into targets for embedding ranking or paragraph spans for the decision route's speech check."""
 
 from __future__ import annotations
 
@@ -7,11 +7,12 @@ from collections.abc import Sequence
 from dataclasses import dataclass, replace
 import math
 import re
-from typing import Literal
-
-from yake import KeywordExtractor
+from typing import TYPE_CHECKING, Literal
 
 from ..schemas import TranscriptDocument, TranscriptSegment
+
+if TYPE_CHECKING:
+    from yake import KeywordExtractor
 
 CAPTION_GAP_SECONDS = 5
 SENTENCE_SECONDS = 15
@@ -38,8 +39,10 @@ class TextTarget:
 def prepare_targets(
     document: TranscriptDocument,
     excluded_intervals: Sequence[tuple[float, float]],
+    *,
+    paragraphs_only: bool = False,
 ) -> list[TextTarget]:
-    """Return keyword, sentence, then paragraph targets, each spanning whole caption segments clipped at video, chapter, and excluded-interval boundaries.
+    """By default return keywords, sentences, then paragraphs; `paragraphs_only` returns the same paragraph spans without extracting keywords.
 
     Caption segments are indivisible, so an unusually long segment can exceed the nominal grouping duration.
     Excluded intervals are half-open and remove segments by their start time.
@@ -60,8 +63,12 @@ def prepare_targets(
     paragraphs: list[TextTarget] = []
     for run in runs:
         run_sentences = _group_sentences(run)
-        sentences.extend(run_sentences)
+        if not paragraphs_only:
+            sentences.extend(run_sentences)
         paragraphs.extend(_group_paragraphs(run_sentences))
+    # Every keyword and sentence lies within its paragraph, so paragraphs alone give the decision route the same range-overlap test.
+    if paragraphs_only:
+        return paragraphs
     return [*_keywords(paragraphs, document.language), *sentences, *paragraphs]
 
 
@@ -187,6 +194,8 @@ def _keywords(paragraphs: list[TextTarget], language: str) -> list[TextTarget]:
 
 
 def _keyword_extractor(language: str) -> KeywordExtractor:
+    from yake import KeywordExtractor
+
     language = language.partition("-")[0].lower()
     extractor = KeywordExtractor(lan=language, n=3, top=5)
     if language == "en":

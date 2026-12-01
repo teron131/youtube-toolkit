@@ -126,10 +126,12 @@ class OutputView(Horizontal):
         self.current = entries[0]
 
     def compose(self) -> ComposeResult:
-        yield OptionList(*(entry.label for entry in self.entries), id="outputs")
+        yield OptionList(
+            *(entry.label for entry in self.entries), id="outputs", markup=False
+        )
         with Vertical(id="preview"):
             yield Button("", id="link", compact=True)
-            yield Static(id="facts")
+            yield Static(id="facts", markup=False)
             with Horizontal(id="actions"):
                 yield Button("Copy", id="copy", compact=True)
                 yield Button("Copy JSON", id="copy-json", compact=True)
@@ -224,7 +226,7 @@ class OutputView(Horizontal):
             case VideoEntry(label=label, url=url):
                 link.label = url
                 facts.update("")
-                await body.mount(Static(label))
+                await body.mount(Static(label, markup=False))
             case FileEntry(folder=folder, facts=details) as entry:
                 link.label = f"{folder.relative_to(Path.cwd(), walk_up=True)}/"
                 facts.update(details)

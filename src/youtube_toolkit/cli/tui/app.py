@@ -1,6 +1,6 @@
 """The full-screen app: a tab per command, its form beside the focused option's help, and below them the command the form adds up to or the first reason it would be refused, and a last tab with the videos saved by earlier runs.
 
-Each check is the one the command itself runs before fetching, so the form refuses exactly what the command line would.
+The form shares the CLI's option checks; credentials, dependencies, and remote failures are checked when the command runs.
 """
 
 from __future__ import annotations

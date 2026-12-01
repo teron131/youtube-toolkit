@@ -190,11 +190,13 @@ def test_cloud_transcription_follows_the_configured_provider(
         )
 
 
+@pytest.mark.parametrize("repetitions", [1, 100_000], ids=["short", "multiple-chunks"])
 def test_vercel_gateway_takes_base64_audio_and_the_model_in_a_header(
-    tmp_path, monkeypatch
+    tmp_path, monkeypatch, repetitions
 ) -> None:
     audio_path = tmp_path / "audio.m4a"
-    audio_path.write_bytes(b"audio")
+    audio = b"audio" * repetitions
+    audio_path.write_bytes(audio)
     requests = []
 
     def fake_run_json_request(request, *, provider_name):
@@ -221,7 +223,7 @@ def test_vercel_gateway_takes_base64_audio_and_the_model_in_a_header(
     assert request.get_header("Ai-model-id") == "spacexai/grok-stt"
     assert request.get_header("Ai-gateway-protocol-version") == "0.0.1"
     assert json.loads(request.data) == {
-        "audio": base64.b64encode(b"audio").decode(),
+        "audio": base64.b64encode(audio).decode(),
         "mediaType": "audio/x-m4a",
     }
 
@@ -439,9 +441,7 @@ def test_stt_request_retries_transient_network_failures(monkeypatch) -> None:
             raise urllib.error.URLError("temporary outage")
         return FakeResponse()
 
-    monkeypatch.setattr(
-        "youtube_toolkit.stt.cloud.urllib.request.urlopen", fake_urlopen
-    )
+    monkeypatch.setattr(cloud.provider_opener(), "open", fake_urlopen)
     monkeypatch.setattr("youtube_toolkit.execution.time.sleep", delays.append)
 
     result = run_json_request(
@@ -470,9 +470,7 @@ def test_stt_request_does_not_retry_permanent_client_failure(monkeypatch) -> Non
             io.BytesIO(b"invalid API key"),
         )
 
-    monkeypatch.setattr(
-        "youtube_toolkit.stt.cloud.urllib.request.urlopen", fake_urlopen
-    )
+    monkeypatch.setattr(cloud.provider_opener(), "open", fake_urlopen)
     monkeypatch.setattr(
         "youtube_toolkit.execution.time.sleep",
         lambda _delay: pytest.fail("permanent failures must not back off and retry"),

@@ -67,16 +67,16 @@ def fetch_transcript(
 ) -> Cached[TranscriptDocument]:
     """With "fallback", speech-to-text runs only when captions are missing, and when it is not set up the caption failure stands without any audio download. "always" skips captions and fails when speech-to-text is not set up.
 
-    A document saved by an earlier fetch with the same `stt` comes back without fetching unless `fresh`, even when the video has gained captions since or the speech-to-text settings changed.
+    Unless `fresh`, a cached document skips caption retrieval and speech-to-text, even if captions or settings have changed; metadata is still looked up when the caller did not supply it.
     Supplied metadata must be a response the current operation fetched for this video, and one for another video raises ValueError.
     """
-    if metadata is not None and metadata.get("id") != require_video_id(video_ref):
-        raise ValueError("Supplied metadata does not match requested video")
     fetcher = client or YtDlpClient()
     # Captions need no stream addresses, and speech-to-text looks the video up again for them, so this lookup skips the player challenge.
     payload = (
         fetcher.metadata(video_ref, streams=False) if metadata is None else metadata
     )
+    if payload.get("id") != require_video_id(video_ref):
+        raise ValueError("Supplied metadata does not match requested video")
     video = VideoMetadata.from_yt_dlp(payload)
     entry = reuse(
         video_directory(video.video_id, video.title) / "transcripts",

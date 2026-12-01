@@ -69,7 +69,7 @@ def test_images_and_text_are_separate_deduplicated_inputs_with_aligned_rows(
             },
         )
 
-    monkeypatch.setattr(embeddings.urllib.request, "urlopen", respond)
+    monkeypatch.setattr(embeddings.provider_opener(), "open", respond)
     client = embeddings.GeminiEmbeddingClient(" private-key ")
     result = client.embed([first, copy, first], ["same", "other", "same"])
     assert result.images.shape == result.texts.shape == (3, 768)
@@ -119,7 +119,7 @@ def test_batches_are_bounded_and_completion_order_does_not_reorder_inputs(
 
     monkeypatch.setattr(embeddings, "BATCH_SIZE", 32)
     monkeypatch.setattr(embeddings, "MAX_WORKERS", 2)
-    monkeypatch.setattr(embeddings.urllib.request, "urlopen", respond)
+    monkeypatch.setattr(embeddings.provider_opener(), "open", respond)
     texts = [str(index) for index in range(68)] + ["0", "67"]
     result = embeddings.GeminiEmbeddingClient("key").embed([], texts)
     assert sorted(sizes) == [4, 32, 32]
@@ -158,8 +158,8 @@ def test_missing_usage_is_not_fabricated(
     image = tmp_path / "image.jpg"
     image.write_bytes(b"jpeg")
     monkeypatch.setattr(
-        embeddings.urllib.request,
-        "urlopen",
+        embeddings.provider_opener(),
+        "open",
         lambda _request, **_kwargs: response([vector(), vector()], usage),
     )
     result = embeddings.GeminiEmbeddingClient("key").embed([image], ["caption"])
@@ -181,7 +181,7 @@ def test_partial_batch_usage_keeps_aggregate_unknown(monkeypatch) -> None:
 
     monkeypatch.setattr(embeddings, "BATCH_SIZE", 32)
     monkeypatch.setattr(embeddings, "MAX_WORKERS", 2)
-    monkeypatch.setattr(embeddings.urllib.request, "urlopen", respond)
+    monkeypatch.setattr(embeddings.provider_opener(), "open", respond)
     result = embeddings.GeminiEmbeddingClient("key").embed(
         [], [str(index) for index in range(33)]
     )
@@ -210,8 +210,8 @@ def test_malformed_responses_fail_without_returning_partial_vectors(
     monkeypatch, payload
 ) -> None:
     monkeypatch.setattr(
-        embeddings.urllib.request,
-        "urlopen",
+        embeddings.provider_opener(),
+        "open",
         lambda _request, **_kwargs: io.BytesIO(json.dumps(payload).encode()),
     )
     with pytest.raises(EmbeddingError) as caught:
@@ -227,7 +227,7 @@ def test_one_failed_batch_fails_the_call(monkeypatch) -> None:
 
     monkeypatch.setattr(embeddings, "BATCH_SIZE", 32)
     monkeypatch.setattr(embeddings, "MAX_WORKERS", 2)
-    monkeypatch.setattr(embeddings.urllib.request, "urlopen", respond)
+    monkeypatch.setattr(embeddings.provider_opener(), "open", respond)
     with pytest.raises(EmbeddingError, match="vector count"):
         embeddings.GeminiEmbeddingClient("key").embed(
             [], [str(index) for index in range(33)]
@@ -247,7 +247,7 @@ def test_transient_http_failure_retries_and_then_succeeds(monkeypatch) -> None:
             )
         return response([vector()])
 
-    monkeypatch.setattr(embeddings.urllib.request, "urlopen", respond)
+    monkeypatch.setattr(embeddings.provider_opener(), "open", respond)
     monkeypatch.setattr("youtube_toolkit.execution.time.sleep", delays.append)
     result = embeddings.GeminiEmbeddingClient("key").embed([], ["caption"])
     assert result.texts.shape == (1, 768)
@@ -267,7 +267,7 @@ def test_auth_failure_is_not_retried_and_keeps_a_safe_error_message(
         calls.append(True)
         raise failure
 
-    monkeypatch.setattr(embeddings.urllib.request, "urlopen", respond)
+    monkeypatch.setattr(embeddings.provider_opener(), "open", respond)
     with pytest.raises(EmbeddingError, match="HTTP 401") as caught:
         embeddings.GeminiEmbeddingClient("private-key").embed([], ["private-input"])
     assert len(calls) == 1
@@ -297,7 +297,7 @@ def test_http_failure_names_google_reason_code_without_message_text(
             io.BytesIO(json.dumps(body).encode()),
         )
 
-    monkeypatch.setattr(embeddings.urllib.request, "urlopen", respond)
+    monkeypatch.setattr(embeddings.provider_opener(), "open", respond)
     with pytest.raises(EmbeddingError) as caught:
         embeddings.GeminiEmbeddingClient("key").embed([], ["private-input"])
     assert str(caught.value) == (
@@ -315,7 +315,7 @@ def test_response_cut_off_mid_body_is_retried(monkeypatch) -> None:
             raise http.client.IncompleteRead(b"partial")
         return response([vector()])
 
-    monkeypatch.setattr(embeddings.urllib.request, "urlopen", respond)
+    monkeypatch.setattr(embeddings.provider_opener(), "open", respond)
     monkeypatch.setattr("youtube_toolkit.execution.time.sleep", lambda _seconds: None)
     result = embeddings.GeminiEmbeddingClient("key").embed([], ["caption"])
     assert result.texts.shape == (1, 768)
@@ -330,7 +330,7 @@ def test_network_failure_is_bounded_and_preserves_cause(monkeypatch) -> None:
         calls.append(True)
         raise failure
 
-    monkeypatch.setattr(embeddings.urllib.request, "urlopen", respond)
+    monkeypatch.setattr(embeddings.provider_opener(), "open", respond)
     monkeypatch.setattr("youtube_toolkit.execution.time.sleep", lambda _delay: None)
     with pytest.raises(EmbeddingError, match="connection failed") as caught:
         embeddings.GeminiEmbeddingClient("key").embed([], ["caption"])
@@ -346,7 +346,7 @@ def test_invalid_json_is_not_retried(monkeypatch) -> None:
         calls.append(True)
         return io.BytesIO(b"invalid private response")
 
-    monkeypatch.setattr(embeddings.urllib.request, "urlopen", respond)
+    monkeypatch.setattr(embeddings.provider_opener(), "open", respond)
     with pytest.raises(EmbeddingError, match="not valid JSON"):
         embeddings.GeminiEmbeddingClient("key").embed([], ["caption"])
     assert len(calls) == 1
@@ -354,8 +354,8 @@ def test_invalid_json_is_not_retried(monkeypatch) -> None:
 
 def test_empty_inputs_make_no_requests(monkeypatch) -> None:
     monkeypatch.setattr(
-        embeddings.urllib.request,
-        "urlopen",
+        embeddings.provider_opener(),
+        "open",
         lambda *_args, **_kwargs: pytest.fail("empty inputs must not call Gemini"),
     )
     result = embeddings.GeminiEmbeddingClient("key").embed([], [])

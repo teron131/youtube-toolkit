@@ -23,7 +23,6 @@ from ..config import (
     DEFAULT_VISION_MIN_GAP_SECONDS,
     DEFAULT_VISION_RESOLUTION,
     DEFAULT_VISION_ROWS,
-    GEMINI_EMBEDDING_MODEL,
     MAX_VISION_COLUMNS,
     MAX_VISION_FRAMES,
     MAX_VISION_ROWS,
@@ -31,22 +30,20 @@ from ..config import (
     VISION_SOURCE_HEIGHT,
     DecisionConfig,
     EmbeddingCutoffs,
+    VisionEmbeddingRoute,
     VisionResolution,
-    decision_config,
-    gemini_embedding_key,
     local_embedding_cutoffs,
-    local_embedding_model,
+    vision_ranker,
 )
 from ..embeddings import (
     EmbeddingResult,
     EmbeddingUsage,
     GeminiEmbeddingClient,
     LocalImageEmbeddingClient,
-    local_embedding_installed,
 )
 from ..execution import step
 from ..ffmpeg_utils import decode_frame
-from ..identity import VideoRef, require_video_id
+from ..identity import VideoRef, require_matching_video_id, require_video_id
 from ..schemas import TranscriptDocument, VideoMetadata
 from ..transcript import fetch_transcript
 from ..youtube import (
@@ -99,16 +96,6 @@ class _Embedding:
     texts: EmbeddingResult
 
 
-@dataclass(frozen=True, slots=True)
-class _EmbeddingRoute:
-    """Ranking by embeddings, through Gemini with gemini_key or with the local model when it is None."""
-
-    gemini_key: str | None
-
-
-type _Ranker = DecisionConfig | _EmbeddingRoute | None
-
-
 def sample_vision(
     video_ref: VideoRef,
     *,
@@ -159,12 +146,8 @@ def sample_vision(
     client = YtDlpClient()
     if metadata is None:
         metadata = client.metadata(video_ref)
-    fetched_video_id = require_video_id(str(metadata.get("id") or ""))
-    if fetched_video_id != video_id:
-        raise ValueError(
-            f"yt-dlp returned video {fetched_video_id} for requested video {video_id}"
-        )
-    ranker = _ranker(local_models_only)
+    require_matching_video_id(metadata, video_id)
+    ranker = vision_ranker(local_models_only=local_models_only)
     decision = ranker if isinstance(ranker, DecisionConfig) else None
     pick_options = {
         "max_frames": max_frames,
@@ -173,7 +156,7 @@ def sample_vision(
         "local_models_only": local_models_only,
         "start": start,
         "end": end,
-        "ranking_model": _ranking_model(ranker),
+        "ranking_model": ranker.model if ranker else None,
         "toolkit_version": version("youtube-toolkit"),
     }
     destination = (
@@ -257,7 +240,9 @@ def sample_vision(
             # Speech density is judged over the whole video, so the range applies after targets are prepared.
             targets = [
                 target
-                for target in prepare_targets(document, excluded_intervals)
+                for target in prepare_targets(
+                    document, excluded_intervals, paragraphs_only=decision is not None
+                )
                 if target.end_seconds > first and target.start_seconds < last
             ]
             if not targets:
@@ -270,7 +255,7 @@ def sample_vision(
         embedding_warning = "Set DECISION_API_KEY or EMBEDDING_API_KEY, or install youtube-toolkit[embeddings], for relevance ranking; using local frame selection."
     # Embedding routes match frames to timed speech, so without it they fall back to time slots; the decision model can judge a frame by its image alone.
     embedding = None
-    if isinstance(ranker, _EmbeddingRoute) and targets:
+    if isinstance(ranker, VisionEmbeddingRoute) and targets:
         embedding = _embed_targets(ranker.gemini_key, targets)
         embedding_warning = embedding.warning
     cutoffs = API_EMBEDDING_CUTOFFS if embedding is None else embedding.cutoffs
@@ -413,24 +398,6 @@ def sample_vision(
             f"Vision artifact filesystem error under {destination}: {error}"
         ) from error
     return _output(destination, result, collage_paths, reused=False)
-
-
-def _ranker(local_models_only: bool) -> _Ranker:
-    """The first route that is set up, in route order; None leaves time slots."""
-    if not local_models_only:
-        if decision := decision_config():
-            return decision
-        if gemini_key := gemini_embedding_key():
-            return _EmbeddingRoute(gemini_key)
-    return _EmbeddingRoute(None) if local_embedding_installed() else None
-
-
-def _ranking_model(ranker: _Ranker) -> str | None:
-    if isinstance(ranker, DecisionConfig):
-        return ranker.model
-    if isinstance(ranker, _EmbeddingRoute):
-        return GEMINI_EMBEDDING_MODEL if ranker.gemini_key else local_embedding_model()
-    return None
 
 
 def _saved_picks(destination: Path, height: int) -> dict[str, Any] | None:

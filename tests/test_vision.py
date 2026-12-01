@@ -10,7 +10,7 @@ import numpy as np
 from PIL import Image
 import pytest
 
-from youtube_toolkit import vision
+from youtube_toolkit import config as toolkit_config, vision
 from youtube_toolkit.artifacts import Cached
 from youtube_toolkit.cli import commands
 from youtube_toolkit.cli.parser import build_parser
@@ -144,7 +144,7 @@ def test_local_selection_reports_its_reason_and_lays_saved_picks_out_again(
         "youtube_toolkit.transcript.fetch._stt_transcriber", lambda: None
     )
     monkeypatch.setattr(
-        workflow,
+        toolkit_config,
         "gemini_embedding_key",
         lambda: None if fallback == "no_key" else "test-key",
     )
@@ -304,7 +304,7 @@ def test_a_vision_range_downloads_that_section_and_keeps_video_times(
 
     monkeypatch.setattr(workflow, "YtDlpClient", FakeClient)
     monkeypatch.setattr(workflow.shutil, "which", lambda _: "ffmpeg")
-    monkeypatch.setattr(workflow, "local_embedding_installed", lambda: False)
+    monkeypatch.setattr(toolkit_config, "local_embedding_installed", lambda: False)
     monkeypatch.setattr(workflow, "collect_candidates", candidates)
     monkeypatch.setattr(workflow, "decode_frame", decode_frame)
 
@@ -680,7 +680,7 @@ def semantic_video(monkeypatch, tmp_path):
             document, False, tmp_path / "original_fallback-abc.json"
         ),
     )
-    monkeypatch.setattr(workflow, "gemini_embedding_key", lambda: "test-key")
+    monkeypatch.setattr(toolkit_config, "gemini_embedding_key", lambda: "test-key")
 
     def candidates(_path, _ffmpeg, *, start, directory, **_options):
         return [
@@ -837,7 +837,7 @@ def test_decision_model_ranks_first_with_a_decision_key(
         )
         return [(candidates[0].load(), RELEVANCE)], requests
 
-    monkeypatch.setattr(workflow, "decision_config", lambda: DECISION)
+    monkeypatch.setattr(toolkit_config, "decision_config", lambda: DECISION)
     monkeypatch.setattr(workflow, "_rank_by_decisions", rank)
     monkeypatch.setattr(
         workflow, "GeminiEmbeddingClient", lambda _key: pytest.fail("no embeddings")
@@ -879,7 +879,7 @@ def test_a_given_transcript_is_ranked_against_without_fetching(
     monkeypatch.setattr(
         workflow, "fetch_transcript", lambda *_args, **_kwargs: pytest.fail("fetch")
     )
-    monkeypatch.setattr(workflow, "decision_config", lambda: DECISION)
+    monkeypatch.setattr(toolkit_config, "decision_config", lambda: DECISION)
     monkeypatch.setattr(workflow, "_rank_by_decisions", rank)
     result = workflow.sample_vision(VIDEO_ID, document=given)
     assert ranked_against == [given]
@@ -910,8 +910,8 @@ def test_local_model_ranks_without_a_key_on_its_own_cutoffs(
         return transcript(*args, **kwargs)
 
     monkeypatch.setattr(workflow, "fetch_transcript", fetch)
-    monkeypatch.setattr(workflow, "gemini_embedding_key", lambda: None)
-    monkeypatch.setattr(workflow, "local_embedding_installed", lambda: True)
+    monkeypatch.setattr(toolkit_config, "gemini_embedding_key", lambda: None)
+    monkeypatch.setattr(toolkit_config, "local_embedding_installed", lambda: True)
     monkeypatch.setattr(workflow, "LocalImageEmbeddingClient", Embedder)
     result = workflow.sample_vision(VIDEO_ID, local_models_only=local_models_only)
     saved = picks(result)

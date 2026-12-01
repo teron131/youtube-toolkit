@@ -7,26 +7,19 @@ The heavy libraries are imported inside the functions that need them, so command
 
 from __future__ import annotations
 
-from importlib.util import find_spec
 from pathlib import Path
 from typing import Any, Self, overload
 
 from ..config import local_embedding_model
-from ..huggingface_utils import model_downloaded, quiet_transformers, torch_device
+from ..huggingface_utils import (
+    local_embedding_installed,
+    model_downloaded,
+    quiet_transformers,
+    torch_device,
+)
 from .results import EmbeddingResult, EmbeddingUsage
 
 IMAGE_BATCH_SIZE = 8
-
-
-def local_embedding_installed() -> bool:
-    """Installing the libraries is what switches the local route on; the model itself has a default."""
-    try:
-        return all(
-            find_spec(module) is not None
-            for module in ("sentence_transformers", "torch")
-        )
-    except (ImportError, ValueError):
-        return False
 
 
 def local_embedding_downloaded(model: str) -> bool:

@@ -36,12 +36,13 @@ def rewrite_transcript(
     A rewrite saved earlier from the same original with the same settings and model comes back unless `fresh`.
     """
     document = original.value
-    translated = language is not None and (
-        _base_language(language) != _base_language(document.language)
-    )
-    if not translated and not refine:
+    target = language
+    if target is not None and _base_language(target) == _base_language(
+        document.language
+    ):
+        target = None
+    if target is None and not refine:
         return original
-    target = language if translated else None
     entry = reuse(
         original.path.parent,
         "_".join(
@@ -60,9 +61,7 @@ def rewrite_transcript(
         },
         fresh=fresh,
         compute=lambda: asdict(
-            _rewrite(
-                document, config, target=target, translated=translated, article=article
-            )
+            _rewrite(document, config, target=target, article=article)
         ),
     )
     return Cached(TranscriptDocument.from_dict(entry.value), entry.reused, entry.path)
@@ -73,13 +72,12 @@ def _rewrite(
     config: LLMConfig,
     *,
     target: str | None,
-    translated: bool,
     article: bool,
 ) -> TranscriptDocument:
     step(
         "%s %s with %s",
         f"translating the transcript into {target}"
-        if translated
+        if target is not None
         else "cleaning up the transcript",
         "as an article" if article else "line by line",
         config.model,
@@ -96,7 +94,7 @@ def _rewrite(
         document,
         language=target or document.language,
         segments=segments,
-        rewrite=TranscriptRewrite(config.model, translated),
+        rewrite=TranscriptRewrite(config.model, translated=target is not None),
     )
 
 

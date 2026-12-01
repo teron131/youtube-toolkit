@@ -1,4 +1,4 @@
-"""User references and yt-dlp payloads become validated video IDs, channel IDs, handles, or canonical URLs here."""
+"""Parse user references, match single-video replies to requests, and recover channel identities from yt-dlp's alternative fields."""
 
 from __future__ import annotations
 
@@ -96,6 +96,19 @@ def require_video_id(video_ref: VideoRef) -> str:
     if video_id is None:
         raise ValueError(f"Could not find a YouTube video ID in {video_ref!r}")
     return video_id
+
+
+def require_matching_video_id(metadata: dict[str, Any], video_id: str) -> None:
+    returned = metadata.get("id")
+    if returned == video_id:
+        return
+    if isinstance(returned, str) and VIDEO_ID_PATTERN.fullmatch(returned):
+        raise ValueError(
+            f"yt-dlp returned video {returned} for requested video {video_id}"
+        )
+    raise ValueError(
+        f"yt-dlp returned no valid video ID for requested video {video_id}"
+    )
 
 
 def parse_video_ids(video_refs: list[VideoRef]) -> list[str]:

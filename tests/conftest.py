@@ -5,8 +5,7 @@ import tempfile
 
 import pytest
 
-from youtube_toolkit import config
-from youtube_toolkit.embeddings import local as local_embeddings
+from youtube_toolkit import config, huggingface_utils
 
 
 @pytest.fixture(autouse=True)
@@ -21,7 +20,7 @@ def isolate_saved_config(monkeypatch, tmp_path) -> None:
 
 @pytest.fixture(autouse=True)
 def without_local_embeddings(monkeypatch) -> None:
-    monkeypatch.setattr(local_embeddings, "find_spec", lambda _name: None)
+    monkeypatch.setattr(huggingface_utils, "find_spec", lambda _name: None)
 
 
 @pytest.fixture(autouse=True)

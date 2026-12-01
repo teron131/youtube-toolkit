@@ -36,7 +36,7 @@ def use_embeddings(monkeypatch, embed: Callable[[str], list[float]]) -> None:
         return SimpleNamespace(data=[SimpleNamespace(embedding=embed(kwargs["input"]))])
 
     monkeypatch.setattr(
-        "youtube_toolkit.embeddings.openai.OpenAI",
+        "openai.OpenAI",
         lambda **_kwargs: SimpleNamespace(
             embeddings=SimpleNamespace(create=create), close=lambda: None
         ),

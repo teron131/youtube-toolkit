@@ -43,6 +43,14 @@ def test_decision_settings_need_only_a_key_and_default_to_vercel(monkeypatch) ->
     )
 
 
+@pytest.mark.parametrize("settings", [config.DecisionConfig, config.LLMConfig])
+def test_display_host_omits_credentials_without_changing_the_endpoint(settings) -> None:
+    url = "https://user:password@[::1]:8787/v1"
+    configured = settings(url, "test-key", "model")
+    assert configured.host == "[::1]:8787"
+    assert configured.base_url == url
+
+
 def test_a_key_setting_can_name_the_variable_that_holds_the_key(monkeypatch) -> None:
     config.save_config({"DECISION_API_KEY": "AI_GATEWAY_API_KEY"})
     with pytest.raises(

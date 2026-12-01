@@ -25,7 +25,6 @@ from ..download import (
 from ..execution import collect_concurrently, step
 from ..identity import normalize_youtube_url, parse_video_ids
 from ..markdown import TranscriptLayout, summary_markdown, transcript_markdown
-from ..rewrite import rewrite_transcript
 from ..schemas import TranscriptDocument, VideoMetadata
 from ..search import (
     ChannelTarget,
@@ -336,6 +335,8 @@ def _video(
     # Rewriting waits for vision, which matches frames to timed caption lines that an article replaces with one block of paragraphs.
     # A summary alone shows no transcript, so its --translate language must not buy a translation nobody reads.
     if args.transcript and transcript is not None and llm is not None:
+        from ..rewrite import rewrite_transcript
+
         transcript = rewrite_transcript(
             transcript,
             llm,

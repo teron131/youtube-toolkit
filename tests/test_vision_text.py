@@ -10,7 +10,6 @@ from youtube_toolkit.schemas import (
     VideoChapter,
     VideoMetadata,
 )
-from youtube_toolkit.vision import text as text_preparation
 from youtube_toolkit.vision.text import TextTarget, prepare_targets
 
 
@@ -166,7 +165,7 @@ def test_keyword_extraction_preserves_default_stopwords_and_parent_timing(monkey
             assert self.stopword_set == {"the", "and", "uh", "um", "hmm"}
             return [("optical mirror", 0.1), ("Optical mirror", 0.2), ("uh", 0.3)]
 
-    monkeypatch.setattr(text_preparation, "KeywordExtractor", Extractor)
+    monkeypatch.setattr("yake.KeywordExtractor", Extractor)
     targets = prepare_targets(
         document([TranscriptSegment(7, 14, "The optical mirror reflects light.")]), []
     )
@@ -203,7 +202,7 @@ def test_targets_use_primary_language_tag_without_english_fillers(monkeypatch):
             assert self.stopword_set == {"的"}
             return [("光學", 0.1)]
 
-    monkeypatch.setattr(text_preparation, "KeywordExtractor", Extractor)
+    monkeypatch.setattr("yake.KeywordExtractor", Extractor)
     targets = prepare_targets(
         document([TranscriptSegment(0, 5, "光學的原理。")], language="zh-Hant"), []
     )

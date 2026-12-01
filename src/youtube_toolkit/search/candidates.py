@@ -195,11 +195,12 @@ def left_out_reason(
     ):
         return f"not uploaded since {resolved.upload_cutoff}"
 
-    channel = channel_text(candidate)
-    if not text_matches(channel, request.include_channel) or text_excluded(
-        channel, request.exclude_channel
-    ):
-        return "by channel name"
+    if request.include_channel or request.exclude_channel:
+        channel = channel_text(candidate)
+        if not text_matches(channel, request.include_channel) or text_excluded(
+            channel, request.exclude_channel
+        ):
+            return "by channel name"
 
     title = candidate.get("title")
     if not text_matches(title, request.include_title) or text_excluded(

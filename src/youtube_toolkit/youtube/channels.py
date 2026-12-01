@@ -4,7 +4,6 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
-from functools import partial
 from typing import Any, Protocol
 
 from ..execution import collect_concurrently, step
@@ -114,14 +113,15 @@ def cutoff_date_for_days(days: int) -> date:
 def fetch_upload_dates(
     client: ChannelVideosClient, video_ids: list[str]
 ) -> tuple[dict[str, date], dict[str, Exception]]:
-    metadata_by_id, failures = collect_concurrently(
+    def fetch_date(video_id: str) -> date | None:
+        metadata = client.metadata(video_id, streams=False)
+        return parse_upload_date(metadata.get("upload_date"))
+
+    dates, failures = collect_concurrently(
         {video_id: video_id for video_id in video_ids},
-        partial(client.metadata, streams=False),
+        fetch_date,
         max_workers=MAX_CONCURRENT_METADATA_FETCHES,
     )
-    upload_dates = {
-        video_id: upload_date
-        for video_id, metadata in metadata_by_id.items()
-        if (upload_date := parse_upload_date(metadata.get("upload_date"))) is not None
-    }
-    return upload_dates, failures
+    return {
+        video_id: day for video_id, day in dates.items() if day is not None
+    }, failures

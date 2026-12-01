@@ -4,8 +4,6 @@ from __future__ import annotations
 
 from typing import Self, overload
 
-from openai import APIError, OpenAI
-
 from ..config import EmbeddingConfig, embedding_concurrency, embedding_config
 from ..execution import collect_concurrently
 from .results import EmbeddingError
@@ -15,6 +13,8 @@ class EmbeddingClient:
     """One shared SDK client keeps connections alive between requests instead of opening one per text."""
 
     def __init__(self, config: EmbeddingConfig | None = None) -> None:
+        from openai import OpenAI
+
         try:
             self._config = config or embedding_config()
         except ValueError as error:
@@ -55,6 +55,8 @@ class EmbeddingClient:
                 {item: vectors[item] for item in jobs if item in vectors},
                 {item: str(failures[item]) for item in jobs if item in failures},
             )
+
+        from openai import APIError
 
         try:
             response = self._client.embeddings.create(

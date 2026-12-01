@@ -1,12 +1,23 @@
 """Hugging Face plumbing shared by local speech-to-text and local embeddings.
 
-torch and the Hugging Face libraries are imported inside each function, so commands that never run a local model do not load them.
-Callers must check that their extra is installed first.
+Availability checks do not import model libraries; callers must check their extra before inspecting the model cache or selecting a device.
 """
 
 from __future__ import annotations
 
+from importlib.util import find_spec
 from pathlib import Path
+
+
+def local_embedding_installed() -> bool:
+    """Installing the libraries is what switches the local route on; the model itself has a default."""
+    try:
+        return all(
+            find_spec(module) is not None
+            for module in ("sentence_transformers", "torch")
+        )
+    except (ImportError, ValueError):
+        return False
 
 
 def model_downloaded(model: str) -> bool:

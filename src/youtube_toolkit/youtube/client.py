@@ -19,7 +19,12 @@ from urllib.parse import unquote, urlencode, urlparse
 from ..artifacts import write_record
 from ..execution import PROGRESS_PREFIX, machine_slot, retry_transient, step
 from ..ffmpeg_utils import range_fault
-from ..identity import VideoRef, normalize_youtube_url, require_video_id
+from ..identity import (
+    VideoRef,
+    normalize_youtube_url,
+    require_matching_video_id,
+    require_video_id,
+)
 from .pieces import PieceStream, open_stream
 
 SEARCH_SORT_PARAMS = {
@@ -102,10 +107,11 @@ class YtDlpClient:
         self._blocked = Event()
 
     def metadata(self, video_ref: VideoRef, *, streams: bool = True) -> dict[str, Any]:
-        """Machine-translated caption tracks are dropped before the response is returned or recorded.
+        """A reply for a different or missing ID raises before recording; matching replies are recorded without machine-translated caption tracks.
 
         Without `streams`, yt-dlp skips YouTube's player challenge and the Deno process that solves it, so formats that need the challenge are missing, possibly all of them, and the response is unfit for downloads; titles, dates, counts, chapters, and captions are unaffected.
         """
+        video_id = require_video_id(video_ref)
         return self._json(
             [
                 *YTDLP_COMMAND,
@@ -125,9 +131,9 @@ class YtDlpClient:
                 normalize_youtube_url(video_ref),
             ],
             namespace="metadata",
-            identifier=require_video_id(video_ref),
+            identifier=video_id,
             error_message="yt-dlp metadata request failed",
-            prepare=_drop_translated_captions,
+            prepare=partial(_prepare_metadata, video_id),
         )
 
     def comments(self, video_ref: VideoRef, *, limit: int) -> dict[str, Any]:
@@ -527,8 +533,9 @@ def _range_arguments(sections: list[tuple[float, float]]) -> list[str]:
     ]
 
 
-def _drop_translated_captions(metadata: dict[str, Any]) -> dict[str, Any]:
+def _prepare_metadata(video_id: str, metadata: dict[str, Any]) -> dict[str, Any]:
     """YouTube offers each recognized track machine-translated into every supported language, which can dominate a metadata payload."""
+    require_matching_video_id(metadata, video_id)
     captions = metadata.get("automatic_captions")
     if not isinstance(captions, dict):
         return metadata

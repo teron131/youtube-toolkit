@@ -8,7 +8,7 @@ from datetime import date
 from typing import Any, Literal
 
 from .convert_zh import convert_zh
-from .identity import extract_channel_identity
+from .identity import extract_channel_identity, is_video_id
 
 TranscriptSource = Literal["subtitles", "automatic_captions", "speech-to-text"]
 
@@ -38,9 +38,11 @@ class VideoMetadata:
 
     @classmethod
     def from_yt_dlp(cls, metadata: dict[str, Any]) -> VideoMetadata:
-        video_id = str(metadata.get("id") or "").strip()
-        if not video_id:
+        video_id = normalize_text(metadata.get("id"))
+        if video_id is None:
             raise ValueError("yt-dlp metadata did not include a video id")
+        if not is_video_id(video_id):
+            raise ValueError("yt-dlp metadata did not include a valid video id")
 
         channel_identity = extract_channel_identity(metadata)
         return cls(

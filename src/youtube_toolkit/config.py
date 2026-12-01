@@ -17,6 +17,8 @@ from urllib.parse import urlparse
 from dotenv.parser import parse_stream
 from platformdirs import user_config_path
 
+from .huggingface_utils import local_embedding_installed
+
 DEFAULT_VISION_MAX_FRAMES = 96
 MAX_VISION_FRAMES = 96
 DEFAULT_VISION_MIN_GAP_SECONDS = 10.0
@@ -136,7 +138,7 @@ class DecisionConfig:
 
     @property
     def host(self) -> str:
-        return urlparse(self.base_url).netloc
+        return _display_host(self.base_url)
 
 
 def decision_config() -> DecisionConfig | None:
@@ -162,7 +164,7 @@ class LLMConfig:
 
     @property
     def host(self) -> str:
-        return urlparse(self.base_url).netloc
+        return _display_host(self.base_url)
 
 
 def llm_config() -> LLMConfig | None:
@@ -207,6 +209,29 @@ def local_embedding_cutoffs(model: str) -> tuple[EmbeddingCutoffs, str | None]:
     )
 
 
+@dataclass(frozen=True, slots=True)
+class VisionEmbeddingRoute:
+    """A missing key selects the installed local model, not an unauthenticated Gemini request."""
+
+    gemini_key: str | None
+
+    @property
+    def model(self) -> str:
+        return GEMINI_EMBEDDING_MODEL if self.gemini_key else local_embedding_model()
+
+
+def vision_ranker(
+    *, local_models_only: bool
+) -> DecisionConfig | VisionEmbeddingRoute | None:
+    """None selects time slots; return on the first configured route without reading lower-priority credentials."""
+    if not local_models_only:
+        if decision := decision_config():
+            return decision
+        if key := gemini_embedding_key():
+            return VisionEmbeddingRoute(key)
+    return VisionEmbeddingRoute(None) if local_embedding_installed() else None
+
+
 def local_stt_model() -> str:
     return config_value("STT_LOCAL_MODEL") or DEFAULT_LOCAL_STT_MODEL
 
@@ -244,6 +269,11 @@ def config_int_value(
 ) -> int:
     value = config_value(name)
     return default if value is None else parse_positive_int(name, value)
+
+
+def _display_host(url: str) -> str:
+    # Drop URL credentials without losing the port or IPv6 brackets: https://user:pass@[::1]:8787/v1 → [::1]:8787.
+    return urlparse(url).netloc.rpartition("@")[2]
 
 
 def check_http_url(name: str, url: str) -> None:

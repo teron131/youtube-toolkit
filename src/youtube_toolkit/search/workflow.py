@@ -131,6 +131,7 @@ def hydrate_candidates(
         step("looking up %d of %d videos found", lookups, len(candidates))
     client = YtDlpClient()
     hydrated: list[dict[str, Any]] = []
+    passing = 0
     for start in range(0, len(survivors), max(batch_size, 1)):
         batch = survivors[start : start + batch_size]
         metadata_by_id, failures = collect_concurrently(
@@ -168,9 +169,11 @@ def hydrate_candidates(
         ):
             step("reached uploads before %s; no more lookups needed", stop_before)
             break
-        if wanted is not None and len(filter_candidates(hydrated, resolved)) >= wanted:
-            step("%d videos to keep; no more lookups needed", wanted)
-            break
+        if wanted is not None:
+            passing += len(filter_candidates(hydrated[start:], resolved))
+            if passing >= wanted:
+                step("%d videos to keep; no more lookups needed", wanted)
+                break
     survivor_ids = {candidate["id"] for candidate in survivors}
     return [
         *hydrated,

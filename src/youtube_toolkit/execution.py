@@ -1,4 +1,4 @@
-"""Execution policies for retried operations, partial-result worker pools, and slots shared across processes, plus the progress lines that name each stage as it starts.
+"""Shared execution policies for authenticated provider redirects, retries, partial-result workers, cross-process slots, and progress reporting.
 
 Progress lines are logged at INFO: the CLI shows them on stderr, and code using the toolkit as a library sees them only once it configures logging.
 """
@@ -8,6 +8,8 @@ from __future__ import annotations
 from collections.abc import Callable, Generator, Mapping
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from contextlib import contextmanager
+from email.message import Message
+from functools import cache
 import logging
 import os
 from pathlib import Path
@@ -15,7 +17,10 @@ import sys
 import tempfile
 import threading
 import time
+from typing import IO, override
 import urllib.error
+from urllib.parse import urlsplit
+import urllib.request
 
 from filelock import FileLock, Timeout
 
@@ -47,6 +52,42 @@ def shown_on_stderr() -> Generator[None]:
         yield
     finally:
         package.removeHandler(handler)
+
+
+class _ProviderRedirects(urllib.request.HTTPRedirectHandler):
+    @override
+    def redirect_request(
+        self,
+        req: urllib.request.Request,
+        fp: IO[bytes],
+        code: int,
+        msg: str,
+        headers: Message,
+        newurl: str,
+    ) -> urllib.request.Request | None:
+        redirected = super().redirect_request(req, fp, code, msg, headers, newurl)
+        if redirected is not None and _origin(req.full_url) != _origin(
+            redirected.full_url
+        ):
+            # Provider-defined headers can carry a key under any name; the next origin gets none of them.
+            redirected.headers.clear()
+        return redirected
+
+
+def _origin(url: str) -> tuple[str, str | None, int | None]:
+    parts = urlsplit(url)
+    port = (
+        parts.port
+        if parts.port is not None
+        else {"https": 443, "http": 80}.get(parts.scheme)
+    )
+    return parts.scheme, parts.hostname, port
+
+
+@cache
+def provider_opener() -> urllib.request.OpenerDirector:
+    """Follow urllib's redirects without forwarding provider headers to a different scheme, host, or port."""
+    return urllib.request.build_opener(_ProviderRedirects)
 
 
 def retry_transient[Result](

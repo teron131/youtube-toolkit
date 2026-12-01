@@ -101,6 +101,21 @@ def test_metadata_without_streams_skips_the_player_challenge(monkeypatch) -> Non
     assert "--ignore-no-formats-error" in without_streams
 
 
+@pytest.mark.parametrize("reply_id", ["dQw4w9WgXcQ", "not-a-video-id", None])
+@pytest.mark.parametrize("part", ["metadata", "comments"])
+def test_wrong_video_reply_writes_no_records_or_results(
+    monkeypatch, tmp_path, reply_id, part
+) -> None:
+    from youtube_toolkit.cli.__main__ import main
+
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(
+        YtDlpClient, "_request", lambda *_args, **_kwargs: {"id": reply_id}
+    )
+    assert main(["video", "JpSHyEIZ_bo", f"--{part}"]) == 1
+    assert not (tmp_path / ".youtube-toolkit").exists()
+
+
 def test_search_listing_asks_for_approximate_upload_dates(monkeypatch) -> None:
     commands = []
 

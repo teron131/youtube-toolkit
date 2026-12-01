@@ -73,7 +73,8 @@ def replies(reply: str, count: int) -> dict[int, str]:
     current = None
     for line in reply.splitlines():
         if match := LINE_ID.fullmatch(line):
-            current = int(match[1]) if 1 <= int(match[1]) <= count else None
+            number = int(match[1])
+            current = number if 1 <= number <= count else None
             line = match[2]
         if current is not None and line.strip():
             parts.setdefault(current, []).append(line.strip())

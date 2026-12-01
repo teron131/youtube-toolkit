@@ -13,7 +13,7 @@ import urllib.error
 import urllib.request
 
 from ..config import GEMINI_EMBEDDING_MODEL
-from ..execution import collect_concurrently, retry_transient
+from ..execution import collect_concurrently, provider_opener, retry_transient
 from .results import EmbeddingError, EmbeddingResult, EmbeddingUsage, sum_reported
 
 if TYPE_CHECKING:
@@ -119,7 +119,7 @@ class GeminiEmbeddingClient:
         )
 
         def send() -> object:
-            with urllib.request.urlopen(  # noqa: S310 -- Fixed HTTPS Gemini endpoint.
+            with provider_opener().open(
                 request, timeout=REQUEST_TIMEOUT_SECONDS
             ) as response:
                 return json.load(response)

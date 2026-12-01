@@ -8,7 +8,12 @@ from typing import Any
 
 from ..artifacts import write_record
 from ..execution import step
-from ..identity import VideoRef, normalize_youtube_url, require_video_id
+from ..identity import (
+    VideoRef,
+    normalize_youtube_url,
+    require_matching_video_id,
+    require_video_id,
+)
 from ..schemas import VideoMetadata
 from .client import YtDlpClient
 
@@ -33,13 +38,15 @@ def search_comments(
         raise ValueError(f"--comment-limit must be between 1 and {MAX_COMMENT_LIMIT}")
     step("sampling up to %d top comments", limit)
     payload = (client or YtDlpClient()).comments(video_ref, limit=limit)
+    video_id = require_video_id(video_ref)
+    require_matching_video_id(payload, video_id)
     comments = payload.get("comments") or []
     document = {
         "title": payload.get("title"),
-        "url": normalize_youtube_url(payload.get("id") or ""),
+        "url": normalize_youtube_url(video_id),
         "comments": _project(comments),
     }
-    write_record("comments", require_video_id(video_ref), None, document)
+    write_record("comments", video_id, None, document)
     video = VideoMetadata.from_yt_dlp(payload)
     needle = query.strip().casefold()
     matches = [

@@ -601,7 +601,9 @@ def test_video_transcript_saves_a_reading_copy_and_reuses_the_fetch(
             original.path.with_name(f"{name}_article-abc.json"),
         )
 
-    monkeypatch.setattr(commands, "rewrite_transcript", rewrite_transcript)
+    monkeypatch.setattr(
+        "youtube_toolkit.rewrite.rewrite_transcript", rewrite_transcript
+    )
     for flags, name, line in [
         (["--translate", "zh-TW"], "zh-TW", "Translation: zh-TW by example/model"),
         (["--refine"], "en_refined", "Refined by: example/model"),
@@ -731,8 +733,7 @@ def test_video_parts_share_one_metadata_fetch_and_each_save_a_file(
     monkeypatch.setattr(vision_package, "sample_vision", sample_vision)
     monkeypatch.setenv("LLM_API_KEY", "key")
     monkeypatch.setattr(
-        commands,
-        "rewrite_transcript",
+        "youtube_toolkit.rewrite.rewrite_transcript",
         lambda original, _llm, *, language, refine, article, fresh: Cached(
             replace(
                 original.value,
@@ -821,8 +822,7 @@ def test_video_summary_alone_gives_only_the_summary(
         ),
     )
     monkeypatch.setattr(
-        commands,
-        "rewrite_transcript",
+        "youtube_toolkit.rewrite.rewrite_transcript",
         lambda *_args, **_options: pytest.fail("no transcript is given to rewrite"),
     )
 
@@ -1851,7 +1851,7 @@ def test_doctor_names_the_vision_ranking_route_in_preference_order(
 ) -> None:
     for name, value in environment.items():
         monkeypatch.setenv(name, value)
-    monkeypatch.setattr(health, "local_embedding_installed", lambda: installed)
+    monkeypatch.setattr(config, "local_embedding_installed", lambda: installed)
     monkeypatch.setattr(health, "vision_available", lambda: True)
 
     assert health.vision_health().startswith(expected)
@@ -1999,6 +1999,7 @@ def test_setup_keeps_or_removes_saved_values_without_changing_other_settings(
     config.save_config(
         {
             "EMBEDDING_API_KEY": "keep-key",
+            "EMBEDDING_BASE_URL": "https://user:url-secret@example.test/v1",
             "EMBEDDING_MODEL": "remove-model",
             "XAI_API_KEY": "unrelated-key",
         }
@@ -2011,9 +2012,12 @@ def test_setup_keeps_or_removes_saved_values_without_changing_other_settings(
     assert main(["setup", "--embeddings"]) == 0
     assert config.read_config() == {
         "EMBEDDING_API_KEY": "keep-key",
+        "EMBEDDING_BASE_URL": "https://user:url-secret@example.test/v1",
         "XAI_API_KEY": "unrelated-key",
     }
-    assert "keep-key" not in capsys.readouterr().out
+    captured = capsys.readouterr()
+    assert "keep-key" not in captured.out + captured.err
+    assert "url-secret" not in captured.out + captured.err
 
 
 def test_setup_stt_uses_the_selected_providers_key(monkeypatch) -> None:

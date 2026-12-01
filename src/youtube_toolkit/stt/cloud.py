@@ -8,6 +8,7 @@ from __future__ import annotations
 import base64
 from dataclasses import dataclass, field
 from functools import cache
+from io import BytesIO
 import json
 import logging
 from pathlib import Path
@@ -27,7 +28,7 @@ from ..config import (
     config_value,
     stt_provider_name,
 )
-from ..execution import retry_transient, step
+from ..execution import provider_opener, retry_transient, step
 from ..schemas import SpeechTranscription, normalize_text
 from .responses import parse_transcription
 from .synthetic_audio import tone_recording
@@ -304,12 +305,15 @@ def _delete_gemini_file(client: genai.Client, name: str | None) -> None:
 def _send_to_vercel(
     audio_path: Path, provider: HttpProvider, auth: dict[str, str]
 ) -> SpeechTranscription | None:
-    body = json.dumps(
-        {
-            "audio": base64.b64encode(audio_path.read_bytes()).decode(),
-            "mediaType": audio_content_type(audio_path),
-        }
-    ).encode()
+    body = BytesIO()
+    body.write(b'{"audio": "')
+    with audio_path.open("rb") as audio:
+        # Three-byte groups keep base64 padding at EOF alone, so successive chunks encode exactly as one file.
+        while chunk := audio.read(3 * 64 * 1024):
+            body.write(base64.b64encode(chunk))
+    body.write(
+        b'", "mediaType": ' + json.dumps(audio_content_type(audio_path)).encode() + b"}"
+    )
     headers = {
         **auth,
         **VERCEL_PROTOCOL_HEADERS,
@@ -317,7 +321,7 @@ def _send_to_vercel(
         "Content-Type": "application/json",
     }
     return parse_transcription(
-        _request(provider, body, headers),
+        _request(provider, body.getvalue(), headers),
         language_key=provider.language_key,
         model=provider.model,
     )
@@ -359,7 +363,7 @@ def run_json_request(
     request: urllib.request.Request, *, provider_name: str
 ) -> dict[str, Any]:
     def request_payload() -> dict[str, Any]:
-        with urllib.request.urlopen(  # noqa: S310 - fixed HTTPS API endpoint.
+        with provider_opener().open(
             request, timeout=REQUEST_TIMEOUT_SECONDS
         ) as response:
             raw_response = response.read()

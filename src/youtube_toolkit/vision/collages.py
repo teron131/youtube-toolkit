@@ -36,24 +36,23 @@ def render_collages(
     directory.mkdir(parents=True, exist_ok=True)
     output_paths: list[Path] = []
     for page, offset in enumerate(range(0, len(frames), frames_per_page), start=1):
-        collage = np.full(
-            (collage_height, collage_width, 3), (10, 12, 15), dtype=np.uint8
-        )
+        collage = Image.new("RGB", (collage_width, collage_height), (10, 12, 15))
         for index, selected in enumerate(frames[offset : offset + frames_per_page]):
-            tile = np.asarray(
-                Image.fromarray(selected.image).resize(
-                    frame_size, Image.Resampling.LANCZOS
-                )
-            )
-            if timestamp_annotation:
-                tile = add_timestamp_footer(tile, selected.timestamp_seconds)
+            tile = Image.fromarray(selected.image)
+            if tile.size != frame_size:
+                tile = tile.resize(frame_size, Image.Resampling.LANCZOS)
             row, column = divmod(index, columns)
             x = COLLAGE_PADDING + column * (width + COLLAGE_PADDING)
             y = COLLAGE_PADDING + row * (tile_height + COLLAGE_PADDING)
-            collage[y : y + tile_height, x : x + width] = tile
+            collage.paste(tile, (x, y))
+            if timestamp_annotation:
+                collage.paste(
+                    _timestamp_footer(width, selected.timestamp_seconds),
+                    (x, y + height),
+                )
 
         output_path = directory / f"page{page}.jpg"
-        Image.fromarray(collage).save(
+        collage.save(
             output_path,
             "JPEG",
             quality=JPEG_QUALITY,
@@ -69,13 +68,15 @@ def add_timestamp_footer(
     frame: np.ndarray,
     timestamp_seconds: float,
 ) -> np.ndarray:
-    footer = np.full(
-        (TIMESTAMP_FOOTER_HEIGHT, frame.shape[1], 3), (15, 17, 21), dtype=np.uint8
-    )
-    footer[0] = (47, 52, 61)
-    text = format_timestamp(timestamp_seconds)
-    image = Image.fromarray(footer)
+    footer = _timestamp_footer(frame.shape[1], timestamp_seconds)
+    return np.concatenate((frame, np.asarray(footer)), axis=0)
+
+
+def _timestamp_footer(width: int, timestamp_seconds: float) -> Image.Image:
+    image = Image.new("RGB", (width, TIMESTAMP_FOOTER_HEIGHT), (15, 17, 21))
     draw = ImageDraw.Draw(image)
+    draw.line((0, 0, width - 1, 0), fill=(47, 52, 61))
+    text = format_timestamp(timestamp_seconds)
     draw.text(
         (10, TIMESTAMP_FOOTER_HEIGHT // 2),
         text,
@@ -83,7 +84,7 @@ def add_timestamp_footer(
         font=TIMESTAMP_FONT,
         anchor="lm",
     )
-    return np.concatenate((frame, np.asarray(image)), axis=0)
+    return image
 
 
 def format_timestamp(timestamp_seconds: float) -> str:
