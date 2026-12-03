@@ -78,6 +78,7 @@ class SearchRequest:
     channels: tuple[ChannelTarget, ...] = ()
     sort: SearchSort | None = None
     min_views: int | None = None
+    max_views: int | None = None
     min_duration: str | None = None
     max_duration: str | None = None
     include_channel: tuple[str, ...] = ()
@@ -85,6 +86,7 @@ class SearchRequest:
     include_title: tuple[str, ...] = ()
     exclude_title: tuple[str, ...] = ()
     uploaded_after: str | None = None
+    uploaded_before: str | None = None
     uploaded_within_days: int | None = None
 
 
@@ -100,8 +102,13 @@ class ResolvedRequest:
     sort: SearchSort
     return_type: SearchReturnType
     upload_cutoff: str | None
+    upload_ceiling: str | None
     min_duration_seconds: float | None
     max_duration_seconds: float | None
+
+    @property
+    def has_upload_bounds(self) -> bool:
+        return self.upload_cutoff is not None or self.upload_ceiling is not None
 
 
 def resolve_request(request: SearchRequest) -> ResolvedRequest:
@@ -122,6 +129,11 @@ def resolve_request(request: SearchRequest) -> ResolvedRequest:
         raise ValueError("search limit must be greater than 0")
     if request.min_views is not None and request.min_views < 0:
         raise ValueError("--min-views cannot be negative")
+    if request.max_views is not None:
+        if request.max_views < 0:
+            raise ValueError("--max-views cannot be negative")
+        if request.min_views is not None and request.min_views > request.max_views:
+            raise ValueError("--min-views cannot be greater than --max-views")
     min_duration_seconds = parse_duration(request.min_duration)
     max_duration_seconds = parse_duration(request.max_duration)
     if (
@@ -133,6 +145,19 @@ def resolve_request(request: SearchRequest) -> ResolvedRequest:
     if request.uploaded_within_days is not None and request.uploaded_within_days < 0:
         raise ValueError("--days cannot be negative")
     upload_cutoff = resolve_upload_cutoff(request)
+    upload_ceiling = (
+        normalize_filter_date(request.uploaded_before, "uploaded-before")
+        if request.uploaded_before is not None
+        else None
+    )
+    if (
+        upload_cutoff is not None
+        and upload_ceiling is not None
+        and upload_cutoff > upload_ceiling
+    ):
+        raise ValueError(
+            "The earliest upload date cannot be later than --uploaded-before"
+        )
     if request.return_type == "chunk" and request.mode != "semantic":
         raise ValueError("chunk return requires semantic mode")
     if request.mode == "native" and not request.channels and request.sort == "recency":
@@ -143,16 +168,17 @@ def resolve_request(request: SearchRequest) -> ResolvedRequest:
         sort=resolve_sort(request),
         return_type=resolve_return_type(request),
         upload_cutoff=upload_cutoff,
+        upload_ceiling=upload_ceiling,
         min_duration_seconds=min_duration_seconds,
         max_duration_seconds=max_duration_seconds,
     )
 
 
-def normalize_filter_date(value: str) -> str:
+def normalize_filter_date(value: str, option: str) -> str:
     try:
         return date.fromisoformat(value).isoformat()
     except ValueError as error:
-        raise ValueError("uploaded-after must be YYYY-MM-DD") from error
+        raise ValueError(f"{option} must be YYYY-MM-DD") from error
 
 
 @overload
@@ -207,7 +233,7 @@ def resolve_sort(request: SearchRequest) -> SearchSort:
 def resolve_upload_cutoff(request: SearchRequest) -> str | None:
     cutoffs: list[str] = []
     if request.uploaded_after is not None:
-        cutoffs.append(normalize_filter_date(request.uploaded_after))
+        cutoffs.append(normalize_filter_date(request.uploaded_after, "uploaded-after"))
     if request.uploaded_within_days is not None:
         cutoffs.append(cutoff_date_for_days(request.uploaded_within_days).isoformat())
     return max(cutoffs) if cutoffs else None

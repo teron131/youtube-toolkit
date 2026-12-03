@@ -61,7 +61,7 @@ def collect_candidates(resolved: ResolvedRequest) -> list[dict[str, Any]]:
     """Collection oversamples more under an upload-date filter because it discards candidates afterwards."""
     request = resolved.request
     fields = required_fields(resolved)
-    date_filtered = resolved.upload_cutoff is not None
+    date_filtered = resolved.has_upload_bounds
     date_fetch_limit = resolved.limit * DATE_FILTER_OVERSAMPLE_FACTOR
     if not request.channels:
         entries = youtube_candidates(
@@ -92,14 +92,18 @@ def required_fields(resolved: ResolvedRequest) -> frozenset[str]:
     request = resolved.request
     native_sort = resolved.sort if request.mode == "native" else None
     fields: set[str] = set()
-    if request.min_views is not None or native_sort == "popularity":
+    if (
+        request.min_views is not None
+        or request.max_views is not None
+        or native_sort == "popularity"
+    ):
         fields.add("view_count")
     if (
         resolved.min_duration_seconds is not None
         or resolved.max_duration_seconds is not None
     ):
         fields.add("duration")
-    if resolved.upload_cutoff is not None or native_sort == "recency":
+    if resolved.has_upload_bounds or native_sort == "recency":
         fields.add("upload_date")
     return frozenset(fields)
 

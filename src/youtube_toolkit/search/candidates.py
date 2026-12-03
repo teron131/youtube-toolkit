@@ -27,6 +27,7 @@ class SearchVideoFields(TypedDict):
     duration: float | None
     view_count: int | None
     like_count: int | None
+    thumbnail: NotRequired[str]
 
 
 class VideoResult(SearchVideoFields):
@@ -109,7 +110,7 @@ def video_result(
 
 def video_fields(candidate: dict[str, Any]) -> SearchVideoFields:
     """yt-dlp may supply the handle only under uploader_id or a channel URL, so it is extracted rather than read from channel_handle."""
-    return {
+    fields: SearchVideoFields = {
         "title": candidate.get("title"),
         "channel_id": candidate.get("channel_id"),
         "channel_handle": extract_channel_identity(candidate).channel_handle,
@@ -118,6 +119,21 @@ def video_fields(candidate: dict[str, Any]) -> SearchVideoFields:
         "view_count": candidate.get("view_count"),
         "like_count": candidate.get("like_count"),
     }
+    if thumbnail := _thumbnail(candidate):
+        fields["thumbnail"] = thumbnail
+    return fields
+
+
+def _thumbnail(candidate: dict[str, Any]) -> str | None:
+    """Flat listings can provide a list of thumbnails without a preferred URL."""
+    direct = candidate.get("thumbnail")
+    if isinstance(direct, str) and direct.startswith(("https://", "http://")):
+        return direct
+    for item in reversed(candidate.get("thumbnails") or []):
+        url = item.get("url") if isinstance(item, dict) else None
+        if isinstance(url, str) and url.startswith(("https://", "http://")):
+            return url
+    return None
 
 
 def rank_by_value[Value: (str, tuple[float, float])](
@@ -173,12 +189,23 @@ def left_out_reason(
     def checked(field: str) -> bool:
         return not allow_missing or candidate.get(field) is not None
 
-    if request.min_views is not None and checked("view_count"):
+    min_views, max_views = request.min_views, request.max_views
+    if (min_views is not None or max_views is not None) and checked("view_count"):
         view_count = candidate.get("view_count")
         if not isinstance(view_count, int):
-            return "without a view count (--min-views)"
-        if view_count < request.min_views:
-            return f"under {request.min_views:,} views (--min-views)"
+            options = " and ".join(
+                option
+                for bound, option in (
+                    (min_views, "--min-views"),
+                    (max_views, "--max-views"),
+                )
+                if bound is not None
+            )
+            return f"without a view count ({options})"
+        if min_views is not None and view_count < min_views:
+            return f"under {min_views:,} views (--min-views)"
+        if max_views is not None and view_count > max_views:
+            return f"over {max_views:,} views (--max-views)"
 
     shortest, longest = resolved.min_duration_seconds, resolved.max_duration_seconds
     if (shortest is not None or longest is not None) and checked("duration"):
@@ -190,10 +217,18 @@ def left_out_reason(
         if longest is not None and duration > longest:
             return f"longer than {request.max_duration} (--max-duration)"
 
-    if resolved.upload_cutoff is not None and not _may_be_uploaded_after(
-        candidate, resolved.upload_cutoff, allow_missing=allow_missing
+    cutoff = resolved.upload_cutoff
+    if cutoff is not None and not _may_be_uploaded_after(
+        candidate, cutoff, allow_missing=allow_missing
     ):
-        return f"not uploaded since {resolved.upload_cutoff}"
+        return f"not uploaded since {cutoff}"
+    ceiling = resolved.upload_ceiling
+    if ceiling is not None and checked("upload_date"):
+        upload_date = candidate["upload_date"]
+        if upload_date is None:
+            return "without an upload date (--uploaded-before)"
+        if upload_date > ceiling:
+            return f"uploaded after {ceiling} (--uploaded-before)"
 
     if request.include_channel or request.exclude_channel:
         channel = channel_text(candidate)

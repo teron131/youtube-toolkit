@@ -53,6 +53,8 @@ from .health import require_vision
 
 type LookUp = Callable[[str], dict[str, Any]]
 
+DEFAULT_MIN_VIEWS = 10_000
+
 # Music and end screens close many videos without speech, so a shorter silence is not worth a warning.
 SILENT_END_SECONDS = 60
 # CLI option names that apply only with one of their parts' flags, and the sample_vision parameter each vision option sets.
@@ -461,6 +463,9 @@ def search(args: argparse.Namespace) -> list[VideoResult] | list[ChunkResult]:
 
 
 def search_request(args: argparse.Namespace) -> SearchRequest:
+    min_views = args.min_views
+    if min_views is None and args.max_views is None:
+        min_views = DEFAULT_MIN_VIEWS
     return SearchRequest(
         queries=tuple(query for query in args.queries if query),
         mode="native" if args.semantic is None else "semantic",
@@ -468,10 +473,12 @@ def search_request(args: argparse.Namespace) -> SearchRequest:
         channels=tuple(ChannelTarget.from_ref(channel) for channel in args.channels),
         limit=args.limit,
         sort=args.sort,
-        min_views=args.min_views,
+        min_views=min_views,
+        max_views=args.max_views,
         min_duration=args.min_duration,
         max_duration=args.max_duration,
         uploaded_after=args.uploaded_after,
+        uploaded_before=args.uploaded_before,
         uploaded_within_days=args.uploaded_within_days,
         include_channel=tuple(args.include_channel),
         exclude_channel=tuple(args.exclude_channel),

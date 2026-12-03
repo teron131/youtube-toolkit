@@ -1665,9 +1665,11 @@ def test_search_command_builds_default_youtube_request(monkeypatch) -> None:
             limit=None,
             sort="relevance",
             min_views=5000,
+            max_views=None,
             min_duration="3:00",
             max_duration="8:00:00",
             uploaded_after="2026-07-01",
+            uploaded_before=None,
             uploaded_within_days=7,
             include_channel=["OpenAI"],
             exclude_channel=[],
@@ -1706,12 +1708,14 @@ def test_search_command_builds_channel_request(monkeypatch) -> None:
         argparse.Namespace(
             queries=["agents"],
             uploaded_after=None,
+            uploaded_before=None,
             uploaded_within_days=None,
             semantic=None,
             channels=["@OpenAI", "UC1234567890123456789012"],
             limit=None,
             sort="popularity",
             min_views=5000,
+            max_views=None,
             min_duration="3:00",
             max_duration="8:00:00",
             include_channel=[],
@@ -1737,6 +1741,22 @@ def test_search_command_builds_channel_request(monkeypatch) -> None:
             max_duration="8:00:00",
         )
     ]
+
+
+@pytest.mark.parametrize(
+    ("flags", "expected"),
+    [
+        ([], (10_000, None)),
+        (["--min-views", "1000"], (1000, None)),
+        (["--max-views", "5000"], (None, 5000)),
+        (["--min-views", "1000", "--max-views", "5000"], (1000, 5000)),
+    ],
+)
+def test_search_applies_default_view_floor_only_without_bounds(flags, expected) -> None:
+    args = build_parser().parse_args(["search", "clutch", *flags])
+    request = commands.search_request(args)
+
+    assert (request.min_views, request.max_views) == expected
 
 
 @pytest.mark.parametrize("command", ["db", "watchlist", "blacklist", "index", "video"])

@@ -839,6 +839,66 @@ def search_with_refused_lookups(monkeypatch, *refused: str) -> list[VideoResult]
     )
 
 
+def test_upper_bounds_fetch_missing_counts_and_keep_thumbnail_urls(
+    monkeypatch, caplog
+) -> None:
+    def fake_fetch_channel_videos(channel_ref: str, *, options) -> dict:
+        return {
+            "entries": [
+                {"id": "aaaaaaaaaaa", "title": "Popular clip", "view_count": 5001},
+                {
+                    "id": "bbbbbbbbbbb",
+                    "title": "Newer clip",
+                    "view_count": 4000,
+                    "upload_date": "20260702",
+                },
+                {
+                    "id": "ccccccccccc",
+                    "title": "Older clip",
+                    "view_count": 5000,
+                    "upload_date": "20260701",
+                    "thumbnails": [{"url": "https://i.ytimg.com/older.jpg"}],
+                },
+                {"id": "ddddddddddd", "title": "Other clip"},
+            ]
+        }
+
+    metadata_calls = []
+
+    class FakeYtDlpClient:
+        def metadata(self, video_id: str, *, streams: bool) -> dict:
+            metadata_calls.append(video_id)
+            return {
+                "upload_date": "20260630",
+                "view_count": 3000,
+                "thumbnail": "https://i.ytimg.com/other.jpg",
+            }
+
+    monkeypatch.setattr(
+        search_discovery, "fetch_channel_videos", fake_fetch_channel_videos
+    )
+    monkeypatch.setattr(search_workflow, "YtDlpClient", FakeYtDlpClient)
+
+    with caplog.at_level("INFO"):
+        results = video_results(
+            SearchRequest(
+                queries=(),
+                channels=(ChannelTarget.from_ref("@OpenAI"),),
+                max_views=5000,
+                uploaded_before="2026-07-01",
+            )
+        )
+
+    assert "1 over 5,000 views (--max-views)" in caplog.messages[-1]
+    assert "1 uploaded after 2026-07-01 (--uploaded-before)" in caplog.messages[-1]
+
+    assert metadata_calls == ["ddddddddddd"]
+    assert [(video["video_id"], video["thumbnail"]) for video in results] == [
+        ("ccccccccccc", "https://i.ytimg.com/older.jpg"),
+        ("ddddddddddd", "https://i.ytimg.com/other.jpg"),
+    ]
+
+
 def test_a_search_names_how_many_lookups_failed_and_why(monkeypatch, caplog) -> None:
     results = search_with_refused_lookups(monkeypatch, "aaaaaaaaaaa")
 

@@ -434,9 +434,14 @@ def _add_search_command(subparsers: argparse._SubParsersAction) -> None:
     search_parser.add_argument(
         "--min-views",
         type=int,
-        default=10_000,
         metavar="N",
-        help="Only include videos with at least N views (default: %(default)s)",
+        help=f"Only include videos with at least N views (default: {commands.DEFAULT_MIN_VIEWS:,} when neither view bound is supplied)",
+    )
+    search_parser.add_argument(
+        "--max-views",
+        type=int,
+        metavar="N",
+        help="Only include videos with at most N views",
     )
     search_parser.add_argument(
         "--min-duration",
@@ -455,6 +460,10 @@ def _add_search_command(subparsers: argparse._SubParsersAction) -> None:
         default=None,
         metavar="YYYY-MM-DD",
         help="Only include videos uploaded on or after this date",
+    )
+    search_parser.add_argument(
+        "--uploaded-before",
+        help="Only include videos uploaded on or before YYYY-MM-DD",
     )
     search_parser.add_argument(
         "--days",

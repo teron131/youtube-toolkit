@@ -85,8 +85,8 @@ youtube video URL_OR_ID ...
 youtube search QUERY ...
         [--semantic chunk|video] [--in-channels CHANNEL ...]
         [--limit N] [--sort relevance|recency|popularity]
-        [--days N] [--uploaded-after YYYY-MM-DD]
-        [--min-views N] [--min-duration TIME] [--max-duration TIME]
+        [--days N] [--uploaded-after YYYY-MM-DD] [--uploaded-before YYYY-MM-DD]
+        [--min-views N] [--max-views N] [--min-duration TIME] [--max-duration TIME]
         [--include-channel-names TEXT ...] [--exclude-channel-names TEXT ...]
         [--include-titles TEXT ...] [--exclude-titles TEXT ...]
 youtube channel CHANNEL [--last N] [--days N]
@@ -107,7 +107,7 @@ Run `youtube` alone in a terminal to fill in any command as a form instead: arro
 - `--download` saves the video with its sound as an mp4 of up to 1080p, or the `--quality` you choose, or with `--download audio` the sound alone as an m4a, named for the title, channel, and ID in the working directory. The video is VP9, and SDR when there is a choice, which FFmpeg, browsers, and VLC open but QuickTime may not; sizes above 1080p serve as sources for editing, at several gigabytes an hour. `--download frames` saves JPEGs at that quality, each named by its time in the video: `--every change` a folder of one per visible change, `--every TIME` a folder of the first frame at or after every such interval, and `--at TIME ...` the first frame at or after each time as its own JPEG. `--download keyframes` saves every keyframe. `--start` and `--end` keep a range, which opens on the first frame at or after the start, and with `--vision` a video downloaded at 720p or more over the same range is where the screenshots are picked. Names hold the quality and range, so what is already there for the same request comes back as it is unless `--fresh` downloads it again or a saved range is missing part of its picture or sound; frames at given times or an interval are fetched again one by one when missing or cropped in place.
 - `--comments` samples the top 100 comments, or up to 1000 with `--comment-limit`, and keeps those containing the query.
 
-`search` covers YouTube, or the channels named with `--in-channels`, and by default keeps videos with at least 10,000 views and 3 minutes to 8 hours long, saying on stderr how many each rule left out. `--semantic chunk` ranks chunks of captions with embeddings, and `--semantic video` returns their videos.
+`search` covers YouTube or the channels named with `--in-channels`. It defaults to at least 10,000 views when neither view bound is supplied, and to durations from 3 minutes to 8 hours. Explicit bounds are inclusive, so `--max-views 5000` keeps videos with up to 5,000 views. Search results include a remote `thumbnail` URL when the listing or metadata provides one. It reports on stderr how many videos each rule left out. `--semantic chunk` ranks caption passages with embeddings, and `--semantic video` returns their videos.
 
 `channel` lists a channel's latest uploads: the last 10, `--last N`, or `--days N`.
 
