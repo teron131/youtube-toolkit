@@ -9,11 +9,11 @@ from pathlib import Path
 import shutil
 from threading import Event
 from time import sleep
-from typing import TYPE_CHECKING, Any, Literal, TypedDict
+from typing import TYPE_CHECKING, Any, Literal, NotRequired, TypedDict
 
 from .artifacts import filename_stem, temporary_directory
 from .execution import collect_concurrently, machine_slot, step
-from .ffmpeg_utils import decode_frame, decode_frames_after, range_fault
+from .ffmpeg_utils import decode_frame, decode_frames_after, frame_rate, range_fault
 from .schemas import VideoMetadata
 from .youtube import PieceStream, UnreadableStream, YtDlpClient, media_streams
 
@@ -60,6 +60,8 @@ class MediaDownload(TypedDict):
     path: str
     bytes: int
     reused: bool
+    # A video's frames per second, which can be lower at small sizes than at large ones, so frame-exact work knows whether its copy is fine enough.
+    fps: NotRequired[float]
 
 
 class FrameFolderDownload(TypedDict):
@@ -82,10 +84,12 @@ def download_media(
     end: float | None,
     fresh: bool,
     client: YtDlpClient,
+    output: Path | None = None,
 ) -> MediaDownload:
     """`start` and `end` in seconds keep only that span, which opens on the first frame at or after `start`; an `end` past the video stops at its end.
 
     The file name holds the kind, the video's quality, and the range, so a file already there is that same download and comes back without downloading, with `reused` set, unless `fresh` downloads it again or its range is missing part of a stream.
+    `output` replaces that name and place; a file already there is reused by the same test, so a caller's name has to change with the video, quality, and range for reuse to stay right.
     The quality names the requested cap, so a video smaller than it is downloaded again under each larger cap.
     A failed download can leave yt-dlp's .part files beside the target, which a rerun resumes, or for a range overwrites.
     """
@@ -95,22 +99,37 @@ def download_media(
     extension = "m4a" if kind == "audio" else "mp4"
     height = None if kind == "audio" else DOWNLOAD_SIZES[quality][1]
     path = Path.cwd() / f"{filename_stem(metadata, '_'.join(labels))}.{extension}"
-    if (
+    if output is not None:
+        # yt-dlp writes the container the extension names, so any other would hold something its name does not say.
+        if output.suffix != f".{extension}":
+            raise ValueError(
+                f"A {kind} download is saved as .{extension}, so its output path must end in .{extension}: {output}"
+            )
+        path = output.absolute()
+        path.parent.mkdir(parents=True, exist_ok=True)
+    reused = (
         path.exists()
         and not fresh
         and (section is None or _holds_section(path, height, section))
-    ):
-        return {"path": str(path), "bytes": path.stat().st_size, "reused": True}
-    _require_ffmpeg()
-    client.download_media(
-        payload,
-        path,
-        height=height,
-        section=section,
-        overwrite=fresh or path.exists(),
-        timeout_seconds=_download_timeout(first, last),
     )
-    return {"path": str(path), "bytes": path.stat().st_size, "reused": False}
+    if not reused:
+        _require_ffmpeg()
+        client.download_media(
+            payload,
+            path,
+            height=height,
+            section=section,
+            overwrite=fresh or path.exists(),
+            timeout_seconds=_download_timeout(first, last),
+        )
+    result: MediaDownload = {
+        "path": str(path),
+        "bytes": path.stat().st_size,
+        "reused": reused,
+    }
+    if kind == "video":
+        result["fps"] = frame_rate(path)
+    return result
 
 
 def download_frames(

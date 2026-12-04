@@ -41,6 +41,7 @@ VIDEO_EXAMPLES = """\
   the video                 youtube video URL --download
   its sound                 youtube video URL --download audio
   a clip of it              youtube video URL --download --start 1:15 --end 2:30
+  many clips from a list    youtube video --download --quality 2160p --batch clips.csv
   the frames at two times   youtube video URL --download frames --at 1:15 4:02
   a frame every 10 seconds  youtube video URL --download frames --every 10
   a frame per change        youtube video URL --download frames --every change
@@ -94,7 +95,8 @@ class ExtendValues(argparse.Action):
             for value in VALUE_SEPARATORS.split(argument)
             if value
         ]
-        if not split:
+        # Nothing given leaves an optional positional empty, while given values that are all blank are a mistake.
+        if values and not split:
             raise argparse.ArgumentError(self, "expected at least one value")
         setattr(namespace, self.dest, [*(getattr(namespace, self.dest) or []), *split])
 
@@ -140,6 +142,15 @@ class YoutubeArgumentParser(argparse.ArgumentParser):
             # argparse reads an argument that starts with a space as a value, whatever follows.
             args = [f" {arg}" if self._is_dashed_id(arg) else arg for arg in args]
         parsed, unknown = super().parse_known_args(args, namespace)
+        # The url may be left out only for --batch, whose rows name the videos, which argparse cannot express.
+        if (
+            getattr(parsed, "video_refs", None) == []
+            and getattr(parsed, "batch", None) is None
+        ):
+            message = "the following arguments are required: url"
+            if not self.exit_on_error:
+                raise argparse.ArgumentError(None, message)
+            self.error(message)
         if unknown:
             message = self._unrecognized(unknown)
             if not self.exit_on_error:
@@ -224,10 +235,10 @@ def _add_video_command(subparsers: argparse._SubParsersAction) -> None:
     )
     video_parser.add_argument(
         "video_refs",
-        nargs="+",
+        nargs="*",
         action=ExtendValues,
         metavar="url",
-        help="YouTube video URLs or IDs, one or several, apart by spaces, commas, or lines, before the options; several come back as a list, each with its own parts or error, and the command fails if any of them did",
+        help="YouTube video URLs or IDs, one or several, apart by spaces, commas, or lines, before the options; several come back as a list, each with its own parts or error, and the command fails if any of them did. Left out with --batch, whose rows name the videos",
     )
     transcript = video_parser.add_argument_group("transcript")
     transcript.add_argument(
@@ -350,6 +361,16 @@ def _add_video_command(subparsers: argparse._SubParsersAction) -> None:
         "--every",
         metavar=f"{commands.EVERY_CHANGE}|TIME",
         help=f"With --download frames, save a folder of JPEGs named by time, from --start to --end: {commands.EVERY_CHANGE} keeps one frame per visible change, caught once it settles, which downloads that part of the video; a TIME such as 10 or 0.5 seconds keeps the first frame at or after every such interval, keyframe or not, fetching little more than those frames, and a rerun fetches only the ones missing or no longer full size",
+    )
+    download.add_argument(
+        "--output",
+        metavar="PATH",
+        help="With --download video or audio for one video, save to PATH, ending in .mp4 or .m4a as the kind does, instead of under the title in the working directory; a file already there that holds the range comes back as it is, so the name should change with the video, quality, and range",
+    )
+    download.add_argument(
+        "--batch",
+        metavar="FILE",
+        help="With --download video or audio, download every range a CSV lists, from FILE or from standard input for -, instead of a url: its header names video and any of start, end, and output, one row per range, an empty cell meaning the whole video or the usual name. A video in several rows is looked up once, and the output is a list in row order, each with its download or error",
     )
     span = video_parser.add_argument_group("range")
     span.add_argument(

@@ -20,10 +20,11 @@ youtube video URL_OR_ID ...
         [--transcript [--timestamps] [--refine] [--stt] [--translate [LANGUAGE]]]
         [--summary [LANGUAGE] [--stt] [--translate [LANGUAGE]]]
         [--vision [--max-frames N] [--rows N] [--columns N] [--resolution 360p|540p|720p] [--no-timestamp-annotation] [--min-gap SECONDS] [--min-similarity COSINE] [--local-models-only] [--keep-work-files] [--start TIME] [--end TIME]]
-        [--download [video|audio|frames|keyframes] [--quality 360p|480p|720p|1080p|1440p|2160p|4320p] [--at TIME ... | --every change|TIME] [--start TIME] [--end TIME]]
+        [--download [video|audio|frames|keyframes] [--quality 360p|480p|720p|1080p|1440p|2160p|4320p] [--at TIME ... | --every change|TIME] [--start TIME] [--end TIME] [--output PATH]]
         [--comments [QUERY] [--comment-limit N]]
         [--metadata]
         [--fresh]
+youtube video --download [video|audio] --batch FILE|- [--quality ...] [--fresh]
 youtube search QUERY ...
         [--semantic chunk|video] [--in-channels CHANNEL ...]
         [--limit N] [--sort relevance|recency|popularity]
@@ -61,7 +62,7 @@ One video prints an object; several print a list, in the order given and without
  {"url": "https://www.youtube.com/watch?v=ID", "error": "..."}]
 ```
 
-A video that fails leaves the others running, but the command then exits 1, after printing the whole list: use the entries without `error`. Run it again for the failed ones: transcripts, summaries, screenshots, and downloads already saved are reused. The options apply to every video, so give videos that need different times their own commands.
+A video that fails leaves the others running, but the command then exits 1, after printing the whole list: use the entries without `error`. Run it again for the failed ones: transcripts, summaries, screenshots, and downloads already saved are reused. The options apply to every video, so give videos that need different options their own commands, except downloads of different ranges, which go in one `--batch` CSV.
 
 ### Transcript
 
@@ -123,6 +124,8 @@ Use `--vision` when pictures add context, and read the collages alongside the tr
 ```bash
 youtube video URL_OR_ID --download
 youtube video URL_OR_ID --download audio --start 1:15 --end 2:30
+youtube video URL_OR_ID --download --start 1:15 --end 2:30 --output clips/play.mp4
+youtube video --download --quality 2160p --batch clips.csv
 youtube video URL_OR_ID --download frames --every change --start 10:00 --end 15:00
 youtube video URL_OR_ID --download frames --at 1:15 4:02
 youtube video URL_OR_ID --download frames --every 10 --start 1:00:00 --end 2:00:00 --quality 360p
@@ -130,13 +133,15 @@ youtube video URL_OR_ID --download frames --every 10 --start 1:00:00 --end 2:00:
 
 | Option | Required | Default | What it does |
 | --- | --- | --- | --- |
-| `--download [video\|audio\|frames\|keyframes]` | Optional | Off; `video` when left out | Saves the video with its sound as an mp4, the sound alone as an m4a, the JPEGs that `--every` or `--at` chooses, or a folder of every keyframe, named for the title, channel, video quality, kind, range, and, last, ID in the working directory; `download` holds the file or folder `path`, its `bytes` or number of `frames`, and `reused` when an earlier download of the same request came back instead; a range missing part of its picture or sound is downloaded again. Frames are named by their time in the video, such as `00h01m02.812s.jpg`, so they list in time order. |
+| `--download [video\|audio\|frames\|keyframes]` | Optional | Off; `video` when left out | Saves the video with its sound as an mp4, the sound alone as an m4a, the JPEGs that `--every` or `--at` chooses, or a folder of every keyframe, named for the title, channel, video quality, kind, range, and, last, ID in the working directory; `download` holds the file or folder `path`, its `bytes` or number of `frames`, and `reused` when an earlier download of the same request came back instead, and for a video its frames per second as `fps`; a range missing part of its picture or sound is downloaded again. Frames are named by their time in the video, such as `00h01m02.812s.jpg`, so they list in time order. |
 | `--quality 360p\|480p\|720p\|1080p\|1440p\|2160p\|4320p` | Optional | 1080p | Caps the video's resolution and sets the frames' size; the sound is the same at every level. The video is VP9, which QuickTime may not open. |
 | `--at TIME ...` | `--download frames` needs it or `--every` | Off | Saves the first frame at or after each time, keyframe or not, as its own JPEG named for the time instead of a folder; `download` is then a list with a `path` and `reused` per time. Takes no `--start` or `--end`. |
 | `--every change` | `--download frames` needs it or `--at` | Off | Saves one frame per visible change, caught once it settles, from `--start` to `--end`, as one folder of JPEGs named by time; it downloads that part of the video to find them. |
 | `--every TIME` | `--download frames` needs it or `--at` | Off | Saves the first frame at or after every TIME, such as `10` or `0.5` seconds, keyframe or not, from `--start` to `--end`, up to 3600 of them, as one folder of JPEGs named by time, without downloading the rest. |
 | `--start TIME` | Optional | The beginning | Keeps the video from this time, as seconds, `MM:SS`, or `HH:MM:SS`, with a fraction if needed such as `1:15.25`; a video opens on the first frame at or after it. |
 | `--end TIME` | Optional | The end | Keeps the video up to this time. |
+| `--output PATH` | Optional, one video, `--download video` or `audio` | The name above in the working directory | Saves there instead, ending in `.mp4` or `.m4a` as the kind does. A file already there that holds the range comes back as it is, so the name should change with the video, quality, and range. |
+| `--batch FILE` | Instead of URLs, with `--download video` or `audio` | Off | Downloads every range a CSV lists, from a file or from standard input for `-`. Its header names `video` and any of `start`, `end`, and `output`, one row per range, an empty cell meaning the whole video or the usual name. Each video is looked up once however many rows name it, so many clips of one broadcast cost one lookup; the output is a list in row order, each with `url`, `start`, `end`, and its `download` or `error`, and the command fails at the end if any row did. |
 
 Use it when the user wants the file itself, or to hand a video or its sound to another tool, such as a model that watches video: 360p or 480p uploads much faster and loses little for a model. For a source to edit, take the tallest quality the video has, even for a 1080p result, since YouTube gives its taller streams several times the bits; a 4K hour runs to about 10 GB, so fetch only the ranges you will use. With `--start` and `--end`, only that range is fetched, so take the times from the transcript to clip one moment. With `--vision`, a video downloaded at 720p or more over the same range is where the screenshots are picked from, so the video downloads once.
 

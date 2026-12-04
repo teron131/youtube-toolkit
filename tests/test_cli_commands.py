@@ -231,6 +231,7 @@ def test_all_of_several_videos_failing_still_lists_each_error(
             ["video", "--at", "1:15", "JpSHyEIZ_bo", "--download", "frames"],
             "required: url; put it before the options",
         ),
+        (["video", "--transcript"], "required: url"),
         (
             ["video", "JpSHyEIZ_bo", "--download", "--start", "1", "--start", "2"],
             "argument --start: given more than once",
@@ -937,6 +938,7 @@ def downloads(monkeypatch):
             return clips
 
     monkeypatch.setattr(download.shutil, "which", lambda _name: "ffmpeg")
+    monkeypatch.setattr(download, "frame_rate", lambda _path: 59.94)
     monkeypatch.setattr(commands, "YtDlpClient", Client)
     return calls
 
@@ -948,7 +950,12 @@ def test_a_video_downloads_whole_at_1080p_under_its_title_and_channel(
 
     path = tmp_path / "Ray_tracing_Example_Channel_1080p_JpSHyEIZ_bo.mp4"
     assert json.loads(capsys.readouterr().out) == {
-        "download": {"path": str(path), "bytes": len(b"media"), "reused": False}
+        "download": {
+            "path": str(path),
+            "bytes": len(b"media"),
+            "reused": False,
+            "fps": 59.94,
+        }
     }
     assert downloads == [
         (
@@ -1003,7 +1010,12 @@ def test_an_earlier_download_comes_back_reused_unless_fresh(
 
     assert main(clip) == 0
     assert json.loads(capsys.readouterr().out) == {
-        "download": {"path": str(earlier), "bytes": len(b"earlier"), "reused": True}
+        "download": {
+            "path": str(earlier),
+            "bytes": len(b"earlier"),
+            "reused": True,
+            "fps": 59.94,
+        }
     }
     assert downloads == []
     assert main([*clip[:-1], "2:01"]) == 0
@@ -1037,6 +1049,100 @@ def test_videos_of_one_title_and_channel_download_to_their_own_files(
     assert main(command) == 0
     results = json.loads(capsys.readouterr().out)
     assert [result["download"]["reused"] for result in results] == [True, True]
+
+
+def test_a_download_saves_where_output_names_with_the_kinds_extension(
+    capsys, tmp_path, downloads
+) -> None:
+    clip = ["video", "JpSHyEIZ_bo", "--download", "--start", "1:00", "--end", "2:00"]
+
+    assert main([*clip, "--output", "clips/ace.mp4"]) == 0
+
+    path = tmp_path / "clips" / "ace.mp4"
+    assert json.loads(capsys.readouterr().out)["download"]["path"] == str(path)
+    assert [saved for _, saved, _ in downloads] == [path]
+    assert main([*clip, "--output", "clips/ace.webm"]) == 1
+    assert "must end in .mp4" in capsys.readouterr().err
+
+
+def test_a_batch_downloads_each_listed_range_looking_each_video_up_once(
+    monkeypatch, capsys, tmp_path, downloads
+) -> None:
+    looked_up = []
+    lookup = commands.YtDlpClient.metadata
+
+    def metadata(self, video_ref, *, streams):
+        looked_up.append(video_ref)
+        return lookup(self, video_ref, streams=streams)
+
+    monkeypatch.setattr(commands.YtDlpClient, "metadata", metadata)
+    (tmp_path / "clips.csv").write_text(
+        "video,start,end,output\n"
+        "JpSHyEIZ_bo,60,75.5,a.mp4\n"
+        "https://youtu.be/JpSHyEIZ_bo,1:30,1:40,\n"
+        "dQw4w9WgXcQ,,,b.mp4\n",
+        encoding="utf-8",
+    )
+
+    assert (
+        main(["video", "--download", "--quality", "720p", "--batch", "clips.csv"]) == 0
+    )
+
+    results = json.loads(capsys.readouterr().out)
+    assert [(result["start"], result["end"]) for result in results] == [
+        (60.0, 75.5),
+        (90.0, 100.0),
+        (None, None),
+    ]
+    assert [saved.name for _, saved, _ in downloads] == [
+        "a.mp4",
+        "Ray_tracing_Example_Channel_720p_00h01m30.000s_00h01m40.000s_JpSHyEIZ_bo.mp4",
+        "b.mp4",
+    ]
+    assert [options["section"] for _, _, options in downloads] == [
+        (60.0, 75.5),
+        (90.0, 100.0),
+        None,
+    ]
+    assert sorted(looked_up) == ["JpSHyEIZ_bo", "dQw4w9WgXcQ"]
+
+
+@pytest.mark.parametrize(
+    ("arguments", "message"),
+    [
+        (["JpSHyEIZ_bo"], "takes no url"),
+        (["--start", "1"], "cannot take --start"),
+        (["--transcript"], "cannot take --transcript"),
+    ],
+)
+def test_a_batch_takes_its_videos_and_ranges_from_its_rows_alone(
+    capsys, tmp_path, downloads, arguments, message
+) -> None:
+    (tmp_path / "clips.csv").write_text("video\nJpSHyEIZ_bo\n", encoding="utf-8")
+
+    assert main(["video", *arguments, "--download", "--batch", "clips.csv"]) == 1
+
+    assert message in capsys.readouterr().err
+    assert downloads == []
+
+
+@pytest.mark.parametrize(
+    ("rows", "message"),
+    [
+        ("url,start\nJpSHyEIZ_bo,1\n", "header naming video"),
+        ("video,output\nJpSHyEIZ_bo,a.mp4\ndQw4w9WgXcQ,a.mp4\n", "more than one row"),
+        ("video,start\nJpSHyEIZ_bo,soon\n", "line 2"),
+    ],
+)
+def test_a_batch_list_that_cannot_be_read_fails_before_any_download(
+    capsys, tmp_path, downloads, rows, message
+) -> None:
+    (tmp_path / "clips.csv").write_text(rows, encoding="utf-8")
+
+    assert main(["video", "--download", "--batch", "clips.csv"]) == 1
+
+    assert message in capsys.readouterr().err
+    assert downloads == []
 
 
 @pytest.mark.parametrize(

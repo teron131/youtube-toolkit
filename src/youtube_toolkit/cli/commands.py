@@ -4,9 +4,12 @@ from __future__ import annotations
 
 import argparse
 from collections.abc import Callable
-from dataclasses import asdict
+import csv
+from dataclasses import asdict, dataclass
 from functools import cache, partial
+import io
 from pathlib import Path
+import sys
 from typing import Any
 
 from ..artifacts import Cached, save_json, save_text, video_directory
@@ -73,7 +76,7 @@ PART_OPTIONS = {
     ("transcript",): ("timestamps", "refine"),
     ("transcript", "summary"): ("stt", "translate"),
     ("vision",): tuple(VISION_OPTIONS),
-    ("download",): ("quality", "at", "every"),
+    ("download",): ("quality", "at", "every", "output", "batch"),
     ("download", "vision"): ("start", "end"),
     ("comments",): ("comment_limit",),
     ("transcript", "summary", "vision", "download"): ("fresh",),
@@ -83,7 +86,11 @@ DOWNLOAD_KIND_OPTIONS = {
     "quality": ("video", "frames", "keyframes"),
     "at": ("frames",),
     "every": ("frames",),
+    "output": ("video", "audio"),
+    "batch": ("video", "audio"),
 }
+# The columns a --batch CSV may have; only video is required.
+BATCH_COLUMNS = ("video", "start", "end", "output")
 # The --every value that keeps one frame per visible change, rather than one per interval.
 EVERY_CHANGE = "change"
 
@@ -110,6 +117,27 @@ def check_video_options(args: argparse.Namespace) -> None:
             raise ValueError(
                 f"--{option} applies only to --download {any_of(list(kinds))}"
             )
+    if args.batch is not None:
+        if args.video_refs:
+            raise ValueError("--batch names its videos in its rows, so it takes no url")
+        others = [
+            f"--{name}"
+            for name in ("transcript", "summary", "vision", "comments", "metadata")
+            if getattr(args, name) not in (None, False)
+        ]
+        others += [
+            f"--{name}"
+            for name in ("start", "end", "output")
+            if getattr(args, name) is not None
+        ]
+        if others:
+            raise ValueError(
+                f"--batch downloads its rows' ranges alone, so it cannot take {any_of(others)}"
+            )
+    if args.output is not None and len(args.video_refs) > 1:
+        raise ValueError(
+            "--output names one file, so it takes one video; --batch gives each range its own"
+        )
     if args.at is not None and (args.start is not None or args.end is not None):
         raise ValueError("--at gives its own times, so it cannot take --start or --end")
     if args.at is not None and args.every is not None:
@@ -141,6 +169,8 @@ def any_of(names: list[str]) -> str:
 def video(args: argparse.Namespace) -> dict[str, Any] | list[dict[str, Any]]:
     """One video gives its parts; several give a list in the order asked for, each entry its `url` with its parts, or with the `error` that ended it; any error raises VideosFailed, carrying the list, once every video has had its turn."""
     check_video_options(args)
+    if args.batch is not None:
+        return _batch(_read_batch(args.batch), args, YtDlpClient())
     video_ids = parse_video_ids(args.video_refs)
     if args.vision or args.download in ("frames", "keyframes"):
         require_vision()
@@ -194,6 +224,91 @@ def _videos(
             results.append({"url": url, **parts})
     if failed:
         raise VideosFailed(f"{failed} of {len(video_ids)} videos failed", results)
+    return results
+
+
+@dataclass(frozen=True)
+class BatchRange:
+    video_id: str
+    start: float | None
+    end: float | None
+    output: Path | None
+
+
+def _read_batch(source: str) -> list[BatchRange]:
+    """The ranges a --batch CSV lists, from a file or from standard input for `-`; an empty cell leaves out that range end or output."""
+    text = (
+        sys.stdin.read()
+        if source == "-"
+        else Path(source).read_text(encoding="utf-8-sig")
+    )
+    rows = csv.DictReader(io.StringIO(text))
+    columns = rows.fieldnames or []
+    if "video" not in columns or any(name not in BATCH_COLUMNS for name in columns):
+        raise ValueError(
+            f"--batch needs a CSV header naming video and any of start, end, and output; {source} has {', '.join(columns) or 'none'}"
+        )
+    ranges: list[BatchRange] = []
+    for line, row in enumerate(rows, start=2):
+        try:
+            [video_id] = parse_video_ids([row["video"]])
+            output = row.get("output")
+            ranges.append(
+                BatchRange(
+                    video_id,
+                    parse_duration(row.get("start") or None),
+                    parse_duration(row.get("end") or None),
+                    Path(output) if output else None,
+                )
+            )
+        except ValueError as error:
+            raise ValueError(f"{source} line {line}: {error}") from error
+    if not ranges:
+        raise ValueError(f"{source} lists no ranges")
+    outputs = [range_.output for range_ in ranges if range_.output is not None]
+    # Two rows saving to one path would leave whichever came last, so the list cannot say what it holds.
+    if len(set(outputs)) != len(outputs):
+        raise ValueError(f"{source} names an output path in more than one row")
+    return ranges
+
+
+def _batch(
+    ranges: list[BatchRange], args: argparse.Namespace, client: YtDlpClient
+) -> list[dict[str, Any]]:
+    """Each range in the order listed, as its `url`, `start`, and `end` with its download or the `error` that ended it; any error raises VideosFailed, carrying the list, once every range has had its turn."""
+    video_ids = list(dict.fromkeys(range_.video_id for range_ in ranges))
+    step("looking up %d videos for %d ranges", len(video_ids), len(ranges))
+    payloads, failures = collect_concurrently(
+        {video_id: video_id for video_id in video_ids},
+        partial(client.metadata, streams=True),
+        max_workers=MAX_CONCURRENT_METADATA_FETCHES,
+    )
+    results: list[dict[str, Any]] = []
+    failed = 0
+    for number, range_ in enumerate(ranges, start=1):
+        url = normalize_youtube_url(range_.video_id)
+        entry = {"url": url, "start": range_.start, "end": range_.end}
+        step("%s, range %d of %d", url, number, len(ranges))
+        try:
+            if range_.video_id in failures:
+                raise failures[range_.video_id]
+            download = download_media(
+                payloads[range_.video_id],
+                args.download,
+                quality=args.quality or DEFAULT_DOWNLOAD_QUALITY,
+                start=range_.start,
+                end=range_.end,
+                fresh=bool(args.fresh),
+                client=client,
+                output=range_.output,
+            )
+        except (RuntimeError, ValueError, OSError) as error:
+            failed += 1
+            results.append({**entry, "error": str(error)})
+        else:
+            results.append({**entry, "download": download})
+    if failed:
+        raise VideosFailed(f"{failed} of {len(ranges)} ranges failed", results)
     return results
 
 
@@ -280,6 +395,7 @@ def _video(
             end=end,
             fresh=fresh,
             client=client,
+            output=None if args.output is None else Path(args.output),
         )
         download = media
         # Vision downloads its source at VISION_SOURCE_HEIGHT, so a video download at least that tall, over the same range, serves it instead.

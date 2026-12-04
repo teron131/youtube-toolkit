@@ -320,6 +320,26 @@ def stream_seconds(path: Path) -> dict[str, float]:
     }
 
 
+def frame_rate(path: Path) -> float:
+    """The picture's nominal frames per second to the thousandth, such as 59.94 for YouTube's 60000/1001; the average over a short range drifts by a few thousandths."""
+    probed = run_ffmpeg(
+        "ffprobe",
+        [
+            "-select_streams",
+            "v:0",
+            "-show_entries",
+            "stream=r_frame_rate",
+            "-of",
+            "json",
+            str(path),
+        ],
+    )
+    numerator, denominator = json.loads(probed.stdout)["streams"][0][
+        "r_frame_rate"
+    ].split("/")
+    return round(int(numerator) / int(denominator), 3)
+
+
 def decode_audio(audio_path: Path) -> np.ndarray:
     """ffmpeg reads the file itself because some containers cannot be decoded from a pipe, which is how transformers would feed it."""
     import numpy as np
