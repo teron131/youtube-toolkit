@@ -1,4 +1,4 @@
-"""Vision's entry point, which picks a ranking route for a video's keyframes, or reuses the frames a matching earlier run saved, and writes them as collages.
+"""Vision's entry point, which picks a ranking route for a video's candidate frames, or reuses the frames a matching earlier run saved, and writes them as collages.
 
 A set of picks lives in the video's folder under `vision/HASH/`, the hash of its picking options: `picks.json` describes every frame, `frames/` holds them alone, `collages/ROWSxCOLUMNS_RESOLUTION/` holds each layout's pages, with `_plain` for pages without times, and `work/` the downloaded media when it is kept.
 """
@@ -107,7 +107,7 @@ def sample_vision(
     start: float | None = None,
     end: float | None = None,
     min_similarity: float | None = None,
-    min_gap_seconds: float = DEFAULT_VISION_MIN_GAP_SECONDS,
+    min_gap_seconds: float | None = None,
     local_models_only: bool = False,
     keep_work_files: bool = False,
     metadata: dict[str, Any] | None = None,
@@ -115,7 +115,7 @@ def sample_vision(
     fresh: bool = False,
     video_path: Path | None = None,
 ) -> dict[str, Any]:
-    """Rank the video's keyframes by the first available route and lay the picks out as collages in the video's folder.
+    """Rank the video's candidate frames by the first available route and lay the picks out as collages in the video's folder.
 
     Routes in order: the decision model with DECISION_API_KEY, Gemini embeddings with EMBEDDING_API_KEY, the local embedding model when installed, then time slots.
     `start` and `end` in seconds limit the frames, and the speech they are ranked against, to that part of the video; an `end` past the video stops at its end.
@@ -123,6 +123,7 @@ def sample_vision(
     The transcript is fetched only when a model will rank and no document is given.
     Without captions it comes from speech-to-text, which ranks frames only when its route reports timing.
     min_similarity applies to embedding routes, and None means the cutoff tuned for the ranking model.
+    min_gap_seconds None means DEFAULT_VISION_MIN_GAP_SECONDS, except no gap with the decision model, whose items already keep one frame of each thing shown, so a gap there would only drop ideas shown seconds apart.
     max_frames limits the output, never the candidate search.
     video_path is a downloaded copy of the video from `start` to `end`, at least as tall as the screenshots, to pick from instead of downloading one; vision never deletes it.
     The picked frames are saved, and a later run whose picking options, range, ranking model, and toolkit version match lays them out again under its rows, columns, resolution, and timestamp annotation without downloading, fetching a transcript, or ranking, provided the saved frames are at least that resolution, and `reused` says so.
@@ -140,7 +141,9 @@ def sample_vision(
         not math.isfinite(min_similarity) or not -1 <= min_similarity <= 1
     ):
         raise ValueError("min_similarity must be finite and between -1 and 1")
-    if not math.isfinite(min_gap_seconds) or min_gap_seconds < 0:
+    if min_gap_seconds is not None and (
+        not math.isfinite(min_gap_seconds) or min_gap_seconds < 0
+    ):
         raise ValueError("min_gap_seconds must be finite and non-negative")
     video_id = require_video_id(video_ref)
     client = YtDlpClient()
@@ -149,6 +152,8 @@ def sample_vision(
     require_matching_video_id(metadata, video_id)
     ranker = vision_ranker(local_models_only=local_models_only)
     decision = ranker if isinstance(ranker, DecisionConfig) else None
+    if min_gap_seconds is None:
+        min_gap_seconds = 0.0 if decision else DEFAULT_VISION_MIN_GAP_SECONDS
     pick_options = {
         "max_frames": max_frames,
         "min_similarity": min_similarity,
@@ -458,7 +463,7 @@ def _rank_by_decisions(
     pictures = judge_pictures(requests, assets)
     illustrations = judge_speech(requests, candidates, assets, pictures, document)
     passing = score_frames(pictures, illustrations)
-    items = join_neighbours(requests, assets, passing)
+    items = join_neighbours(requests, candidates, assets, passing)
     repeats = find_repeats(requests, candidates, assets, items)
     order = rank_items(
         items, passing, candidates, even_gap_seconds=duration / max_frames

@@ -1,4 +1,4 @@
-"""Decode video keyframes or the frames at given times into RGB arrays and audio into mono PCM, and judge whether a cut range arrived whole, through bounded FFmpeg subprocesses.
+"""Decode video keyframes, samples through every frame, or the frames at given times into RGB arrays and audio into mono PCM, and judge whether a cut range arrived whole, through bounded FFmpeg subprocesses.
 
 NumPy loads only when decoding is requested, keeping imports usable without the optional media dependencies.
 """
@@ -22,6 +22,10 @@ FFMPEG_TIMEOUT_SECONDS = 10 * 60
 FFMPEG_THREADS = min(4, os.process_cpu_count() or 1)
 # showinfo logs one line per frame: `[Parsed_showinfo_0 @ ADDRESS] n:N pts:PTS pts_time:SECONDS ...` → `SECONDS`.
 SHOWINFO_PTS_TIME = re.compile(rb"Parsed_showinfo[^\n]*?pts_time:\s*(-?[0-9.]+)")
+# The same line with whether the frame is a keyframe: `... pts_time:64.4167 duration:1 iskey:0 type:P` → (`64.4167`, `0`).
+SHOWINFO_KEYED_PTS_TIME = re.compile(
+    rb"Parsed_showinfo[^\n]*?pts_time:\s*(-?[0-9.]+)[^\n]*?iskey:([01])"
+)
 # showinfo prints times to the microsecond, so one can print just before the frame's own.
 SHOWINFO_ROUNDING_SECONDS = 1e-6
 SAMPLE_RATE = 16_000
@@ -95,17 +99,84 @@ def decode_keyframes(
     return times, frames
 
 
+def sample_frames(
+    video_path: Path,
+    start: float,
+    stop: float,
+    ffmpeg_path: str,
+    *,
+    interval: float,
+    width: int,
+    height: int,
+    keep: Sequence[int] | None = None,
+) -> tuple[list[float], list[bool], np.ndarray]:
+    """Every keyframe from `start` to `stop` seconds and, between keyframes, each frame at least `interval` seconds after the last one taken, with their absolute times and which are keyframes.
+
+    keep names samples by their position among those of a call with the same window and interval, which takes the same frames at any size; None keeps every sample, and an empty keep is not allowed.
+    Unlike decode_keyframes this decodes every frame in the window.
+    A timestamp count that disagrees with the decoded frames raises ValueError.
+    """
+    selection = (
+        f"select=eq(key\\,1)+isnan(prev_selected_t)+gte(t-prev_selected_t\\,{interval})"
+    )
+    if keep is not None:
+        selection += ",select=" + "+".join(f"eq(n\\,{index})" for index in keep)
+    frames, log = _decode(
+        ffmpeg_path,
+        [
+            "-nostats",
+            "-threads",
+            str(FFMPEG_THREADS),
+            "-filter_threads",
+            "1",
+            "-y",
+            # A hardware decoder, where FFmpeg has one for the codec, takes this every-frame decoding off the CPU at the cost of a longer run, since windows queue on it; auto rather than a named method, since a named one that cannot start, as inside a sandbox, can decode AV1 to no frames instead of falling back to software.
+            "-hwaccel",
+            "auto",
+            "-ss",
+            str(start),
+            # As an output option -t would wait for an output frame past the window, which keep may never let through, so FFmpeg would decode to the end of the file.
+            "-t",
+            str(stop - start),
+            "-i",
+            str(video_path),
+            "-vf",
+            f"{selection},showinfo,{_frame_filter(width, height)}",
+            "-fps_mode",
+            "passthrough",
+        ],
+        width=width,
+        height=height,
+        loglevel="info",
+    )
+    found = [
+        (float(offset), key == b"1")
+        for offset, key in SHOWINFO_KEYED_PTS_TIME.findall(log)
+    ]
+    if len(found) != len(frames):
+        raise ValueError(
+            f"FFmpeg reported {len(found)} sample timestamps for {len(frames)} frames"
+        )
+    # Decoding stops at packet times, so the last frame can be one shown just past the window.
+    inside = sum(offset < stop - start for offset, _ in found)
+    return (
+        [start + offset for offset, _ in found[:inside]],
+        [key for _, key in found[:inside]],
+        frames[:inside],
+    )
+
+
 def decode_frame(
     video_path: Path, timestamp: float, ffmpeg_path: str, *, width: int, height: int
 ) -> np.ndarray:
-    """The frame at a keyframe's timestamp, or the next frame when float rounding puts the seek just past it."""
+    """The first frame at or after timestamp, allowing for a time FFmpeg reported rounded up to the microsecond."""
     frames, _ = _decode(
         ffmpeg_path,
         [
             "-nostats",
             "-y",
             "-ss",
-            str(timestamp),
+            str(max(0.0, timestamp - SHOWINFO_ROUNDING_SECONDS)),
             "-i",
             str(video_path),
             "-frames:v",

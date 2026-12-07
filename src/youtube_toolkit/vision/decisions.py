@@ -24,6 +24,7 @@ from ..decisions import (
     image_asset,
 )
 from ..execution import step
+from .candidates import builds_on, drawing
 from .text import SOUND_ANNOTATION
 
 if TYPE_CHECKING:
@@ -42,6 +43,10 @@ ASSET_WORKERS = 4
 MIN_SCORE = 0.30
 # The model's own yes. A frame also needs one to some question, since several doubtful answers can add up past MIN_SCORE on a blank page.
 YES = 0.5
+# Catches the logos, outros, and fading frames the model says yes to in a video whose frames mostly score far higher. Lower cuts ordinary frames of a video whose scores spread widely; higher keeps more of those outliers.
+OUTLIER_SPREADS = 4.0
+# So a video whose scores barely differ loses nothing to a spread near zero.
+OUTLIER_MIN_DISTANCE = 0.1
 SAME_ITEM = 0.6
 # Items far apart are compared only because their colours match closest among many, which leans the model towards yes, and a wrong yes deletes a scene, so a repeat needs a surer answer than neighbours do.
 REPEAT = 0.8
@@ -223,13 +228,28 @@ def score_frames(
     pictures: list[dict[str, float] | None],
     illustrations: dict[int, dict[str, float] | None],
 ) -> dict[int, FrameDecision]:
-    """The frames that stay, keyed by index in time order: each scores max(has_information, visual) + CONTEXT_WEIGHT x illustrative and needs MIN_SCORE, a YES among those three answers, and a YES to loaded."""
+    """The frames that stay, keyed by index in time order: each scores max(has_information, visual) + CONTEXT_WEIGHT x illustrative and needs MIN_SCORE, a YES among those three answers, and a YES to loaded.
+
+    A frame without a YES to illustrative must also score no further below the median score of the frames passing those rules than OUTLIER_SPREADS median absolute deviations, or OUTLIER_MIN_DISTANCE when that is more; a frame the speech describes is spared, since its lift from CONTEXT_WEIGHT lands it near MIN_SCORE by design.
+    """
     decisions = (
         (index, _decision(picture, illustrations.get(index)))
         for index, picture in enumerate(pictures)
         if picture is not None
     )
-    return {index: decision for index, decision in decisions if _passes(decision)}
+    passing = {index: decision for index, decision in decisions if _passes(decision)}
+    if not passing:
+        return passing
+    scores = np.array([decision.score for decision in passing.values()])
+    median = np.median(scores)
+    floor = median - max(
+        OUTLIER_SPREADS * np.median(np.abs(scores - median)), OUTLIER_MIN_DISTANCE
+    )
+    return {
+        index: decision
+        for index, decision in passing.items()
+        if decision.score >= floor or (decision.illustrative or 0.0) >= YES
+    }
 
 
 @dataclass(frozen=True, slots=True)
@@ -245,11 +265,22 @@ class Items:
 
 def join_neighbours(
     requests: DecisionRequests,
+    frames: list[StoredFrame],
     assets: list[dict[str, str]],
     passing: dict[int, FrameDecision],
 ) -> Items:
-    """same_item for each pair of neighbouring frames that both stay; neighbours at SAME_ITEM or more join one item, which keeps its frame with the highest score plus impressive, and a failed request keeps its pair apart."""
-    pairs = [(index - 1, index) for index in passing if index - 1 in passing]
+    """Neighbouring frames that both stay join one item when the later one builds on the earlier, or else when same_item answers SAME_ITEM or more; a failed request keeps its pair apart.
+
+    Each item keeps its most drawn frame, since the model scores every stage of a build alike, so a half-drawn one would otherwise often stand for it.
+    """
+    drawings = {index: drawing(frames[index]) for index in passing}
+    neighbours = [(index - 1, index) for index in passing if index - 1 in passing]
+    builds = {
+        (first, second)
+        for first, second in neighbours
+        if builds_on(drawings[first], drawings[second])
+    }
+    pairs = [pair for pair in neighbours if pair not in builds]
     answers = requests.ask(
         SAME_ITEM_QUESTIONS,
         [_pair(assets[first], assets[second]) for first, second in pairs],
@@ -263,17 +294,13 @@ def join_neighbours(
     }
     items: list[list[int]] = []
     for index in passing:
-        if ties.get((index - 1, index), 0.0) >= SAME_ITEM:
+        pair = (index - 1, index)
+        if pair in builds or ties.get(pair, 0.0) >= SAME_ITEM:
             items[-1].append(index)
         else:
             items.append([index])
     return Items(
-        [
-            max(
-                item, key=lambda index: passing[index].score + passing[index].impressive
-            )
-            for item in items
-        ],
+        [max(item, key=lambda index: drawings[index].mean()) for item in items],
         [ties.get((before[-1], after[0])) for before, after in pairwise(items)],
     )
 

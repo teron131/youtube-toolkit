@@ -1,5 +1,6 @@
 """Frame ranking with the decision model."""
 
+import cv2
 import numpy as np
 from PIL import Image
 import pytest
@@ -46,6 +47,17 @@ def frame(tmp_path, timestamp: float) -> StoredFrame:
     return StoredFrame(timestamp, path, VisualScores(1.0, 0.0, 0.0))
 
 
+def drawn(
+    tmp_path, timestamp: float, boxes: list[tuple[int, int, int, int]]
+) -> StoredFrame:
+    path = tmp_path / f"frame-{timestamp}.jpg"
+    pixels = np.full((180, 320, 3), 255, dtype=np.uint8)
+    for left, top, right, bottom in boxes:
+        cv2.rectangle(pixels, (left, top), (right, bottom), (0, 0, 0), 2)
+    Image.fromarray(pixels).save(path)
+    return StoredFrame(timestamp, path, VisualScores(1.0, 0.0, 0.0))
+
+
 def rank(frames, document=None):
     # No limit or gap that would drop a ranked frame, so the picks show the whole ranking; nearness reaches about two seconds.
     return workflow._rank_by_decisions(
@@ -80,9 +92,7 @@ def test_context_marks_the_frame_among_lines_within_thirty_seconds() -> None:
     assert "Far" not in text
 
 
-def test_speech_lifts_footage_of_what_is_described_and_chooses_within_an_item(
-    monkeypatch, tmp_path
-) -> None:
+def test_speech_lifts_footage_of_what_is_described(monkeypatch, tmp_path) -> None:
     # 80 and 90 show one item, 100 is a talking head too plain for speech to lift, 110 footage of what is described; 195 has only music near it.
     frames = [frame(tmp_path, t) for t in (80, 90, 100, 110, 195)]
     data = [decisions._asset(item.image_path)["data_base64"] for item in frames]
@@ -117,11 +127,11 @@ def test_speech_lifts_footage_of_what_is_described_and_chooses_within_an_item(
     monkeypatch.setattr(decisions, "decide_each", decide_each)
     picks, requests = rank(frames, DOCUMENT)
 
-    # The picture alone would keep 80 for the item and drop 110.
+    # The picture alone would drop 110.
     assert [
         (pick.timestamp_seconds, round(relevance["score"], 2))
         for pick, relevance in picks
-    ] == [(90, 1.0), (195, 0.8), (110, 0.35)]
+    ] == [(80, 0.93), (195, 0.8), (110, 0.35)]
     assert picks[1][1] == {
         "selection_rank": 2,
         "score": 0.8,
@@ -143,6 +153,38 @@ def test_speech_lifts_footage_of_what_is_described_and_chooses_within_an_item(
     ] == [(data[0], data[1]), (data[3], data[4])]
     assert requests.usage == decisions.DecisionUsage(1200, 24, None, 4.8)
     assert requests.warning is None
+
+
+def test_a_drawing_that_builds_up_keeps_its_most_drawn_frame_without_asking(
+    monkeypatch, tmp_path
+) -> None:
+    # 90 adds a small box to the three 80 shows, and 100 shows something else.
+    boxes = [(20, 40, 80, 100), (100, 40, 160, 100), (180, 40, 240, 100)]
+    frames = [
+        drawn(tmp_path, 80, boxes),
+        drawn(tmp_path, 90, [*boxes, (260, 40, 290, 70)]),
+        frame(tmp_path, 100),
+    ]
+    data = [decisions._asset(item.image_path)["data_base64"] for item in frames]
+    information = dict(zip(data, (0.9, 0.6, 0.8), strict=True))
+    asked: list[tuple[str, str]] = []
+
+    def decide_each(config, *, questions, inputs):
+        if "same_item" not in questions:
+            return [
+                picture(
+                    has_information=information[image(item)], visual=0.0, impressive=0.0
+                )
+                for item in inputs
+            ]
+        asked.extend((image(item, "first"), image(item, "second")) for item in inputs)
+        return [result(same_item=0.0) for _ in inputs]
+
+    monkeypatch.setattr(decisions, "decide_each", decide_each)
+    picks, _ = rank(frames)
+    assert asked == [(data[1], data[2])]
+    # 90 stands for the drawing though 80 scores higher.
+    assert [pick.timestamp_seconds for pick, _ in picks] == [100, 90]
 
 
 @pytest.mark.parametrize(
@@ -216,6 +258,22 @@ def test_a_frame_drops_out_without_the_yes_it_needs_however_it_scores(first) -> 
     # Both first frames score above MIN_SCORE.
     second = {"has_information": 0.9, "visual": 0.1, "impressive": 0.0, "loaded": 1.0}
     assert list(decisions.score_frames([first, second], {})) == [1]
+
+
+def test_a_frame_far_below_the_rest_drops_out_unless_the_speech_describes_it() -> None:
+    # Six slides the speech describes, a logo the model calls visual, and footage that only the speech lifts over MIN_SCORE.
+    slides = [
+        {"has_information": value, "visual": 0.1, "impressive": 0.0, "loaded": 1.0}
+        for value in (0.9, 0.92, 0.94, 0.96, 0.98, 1.0)
+    ]
+    logo = {"has_information": 0.1, "visual": 0.9, "impressive": 0.9, "loaded": 1.0}
+    footage = {"has_information": 0.05, "visual": 0.2, "impressive": 0.0, "loaded": 1.0}
+    described = {index: {"illustrative": 0.8} for index in range(6)}
+    kept = decisions.score_frames(
+        [*slides, logo, footage],
+        {**described, 6: {"illustrative": 0.05}, 7: {"illustrative": 0.6}},
+    )
+    assert list(kept) == [0, 1, 2, 3, 4, 5, 7]
 
 
 def test_a_video_where_no_frame_stays_gets_no_picks(monkeypatch, tmp_path) -> None:

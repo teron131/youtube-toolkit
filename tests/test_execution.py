@@ -12,6 +12,11 @@ import pytest
 from youtube_toolkit.execution import machine_slot, provider_opener
 
 
+class _Response(addinfourl):
+    # urllib reads a response's status message, which only real HTTP responses carry.
+    msg = "response"
+
+
 @pytest.mark.parametrize(
     ("destination", "keeps_credentials"),
     [
@@ -33,9 +38,7 @@ def test_provider_headers_follow_redirects_only_within_the_origin(
         if len(sent) == 1:
             code = 302
             headers["Location"] = destination
-        response = addinfourl(BytesIO(b"ok"), headers, request.full_url, code)
-        response.msg = "response"
-        return response
+        return _Response(BytesIO(b"ok"), headers, request.full_url, code)
 
     monkeypatch.setattr(HTTPSHandler, "https_open", respond)
     monkeypatch.setattr(HTTPHandler, "http_open", respond)

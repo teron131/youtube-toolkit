@@ -110,6 +110,42 @@ def test_decode_keyframes_skips_other_frames_and_keeps_window_timestamps(
     assert frames.shape == pixels.shape
 
 
+def test_sample_frames_bound_decoding_to_the_window_and_take_kept_positions(
+    monkeypatch, tmp_path
+) -> None:
+    pixels = np.zeros((3, 180, 320, 3), dtype=np.uint8)
+    log = b"".join(
+        f"[Parsed_showinfo_2 @ 0x1] n:{n} pts:{n} pts_time:{offset} duration:1 iskey:{key} type:I\n".encode()
+        for n, (offset, key) in enumerate([(0.0, 1), (0.25, 0), (10.02, 0)])
+    )
+    calls = []
+
+    def run(command, *, capture_output, check, timeout):
+        calls.append(command)
+        return subprocess.CompletedProcess(command, 0, pixels.tobytes(), log)
+
+    monkeypatch.setattr(ffmpeg_utils.subprocess, "run", run)
+    times, keys, frames = ffmpeg_utils.sample_frames(
+        tmp_path / "v.mp4",
+        60,
+        70,
+        "ffmpeg",
+        interval=0.25,
+        width=320,
+        height=180,
+        keep=[4, 9],
+    )
+    (command,) = calls
+    assert command.index("-ss") < command.index("-t") < command.index("-i")
+    assert command[command.index("-t") + 1] == "10"
+    assert command[command.index("-vf") + 1].startswith(
+        "select=eq(key\\,1)+isnan(prev_selected_t)+gte(t-prev_selected_t\\,0.25),select=eq(n\\,4)+eq(n\\,9),showinfo,"
+    )
+    assert times == [60.0, 60.25]
+    assert keys == [True, False]
+    assert frames.shape == (2, 180, 320, 3)
+
+
 def test_decode_keyframes_rejects_timestamp_count_mismatch(
     monkeypatch, tmp_path
 ) -> None:

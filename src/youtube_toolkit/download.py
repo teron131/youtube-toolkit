@@ -123,9 +123,9 @@ def download_frames(
     fresh: bool,
     client: YtDlpClient,
 ) -> FrameFolderDownload:
-    """Save the video's keyframes from `start` to `end` in seconds, each a `TIME.jpg` at the quality's size named by its time in the video (`00h01m02.812s.jpg`), in a folder named like a video download plus the kind.
+    """Save a frame for each of the video's keyframes from `start` to `end` in seconds, each a `TIME.jpg` at the quality's size named by its time in the video (`00h01m02.812s.jpg`), in a folder named like a video download plus the kind.
 
-    keyframes keeps every keyframe; frames drops near-blank frames, near-duplicates of the last few seconds, and cross-fades, leaving one frame per visible change.
+    keyframes keeps every keyframe; frames takes the frame where the stretch after each keyframe settles and drops near-blank frames, near-duplicates of the last few seconds, and cross-fades, leaving one frame per visible change, caught finished.
     A folder already there is that same download and comes back as it is unless `fresh`; frames gather in a `.part` folder that a rerun replaces, so a folder under the final name is complete.
     """
     metadata = VideoMetadata.from_yt_dlp(payload)

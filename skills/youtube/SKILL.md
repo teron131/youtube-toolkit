@@ -110,7 +110,7 @@ youtube video URL_OR_ID --transcript --vision --timestamps
 | `--columns N` | Optional | 2 | Sets the screenshots in each row, from 1 to 3. |
 | `--resolution 360p\|540p\|720p` | Optional | 540p | Sets each screenshot's resolution; 360p saves image tokens but loses small text and digits, and 720p shows more detail for small text. |
 | `--no-timestamp-annotation` | Optional | Off: each screenshot shows its time beneath | Leaves the times out of the collages. |
-| `--min-gap SECONDS` | Optional | 10 | Keeps screenshots at least that far apart. |
+| `--min-gap SECONDS` | Optional | None with the decision model; otherwise 10 | Keeps screenshots at least that far apart. |
 | `--min-similarity COSINE` | Optional | Tuned for the ranking model | Sets how closely a frame must match the speech when embeddings rank, from -1 to 1. |
 | `--local-models-only` | Optional | Off | Skips the decision model, the embedding API, and speech-to-text, ranking against captions with the local embedding model or else taking evenly spaced frames; the video and captions still come from YouTube. |
 | `--keep-work-files` | Optional | Off: files are deleted | Keeps the downloaded video and candidate frames in a `work` folder beside `picks.json`. |
@@ -133,7 +133,7 @@ youtube video URL_OR_ID --download frames --every 10 --start 1:00:00 --end 2:00:
 | `--download [video\|audio\|frames\|keyframes]` | Optional | Off; `video` when left out | Saves the video with its sound as an mp4, the sound alone as an m4a, the JPEGs that `--every` or `--at` chooses, or a folder of every keyframe, named for the title, channel, video quality, kind, range, and, last, ID in the working directory; `download` holds the file or folder `path`, its `bytes` or number of `frames`, and `reused` when an earlier download of the same request came back instead; a range missing part of its picture or sound is downloaded again. Frames are named by their time in the video, such as `00h01m02.812s.jpg`, so they list in time order. |
 | `--quality 360p\|480p\|720p\|1080p\|1440p\|2160p\|4320p` | Optional | 1080p | Caps the video's resolution and sets the frames' size; the sound is the same at every level. The video is VP9, which QuickTime may not open. |
 | `--at TIME ...` | `--download frames` needs it or `--every` | Off | Saves the first frame at or after each time, keyframe or not, as its own JPEG named for the time instead of a folder; `download` is then a list with a `path` and `reused` per time. Takes no `--start` or `--end`. |
-| `--every change` | `--download frames` needs it or `--at` | Off | Saves one keyframe per visible change, from `--start` to `--end`, as one folder of JPEGs named by time; it downloads that part of the video to find them. |
+| `--every change` | `--download frames` needs it or `--at` | Off | Saves one frame per visible change, caught once it settles, from `--start` to `--end`, as one folder of JPEGs named by time; it downloads that part of the video to find them. |
 | `--every TIME` | `--download frames` needs it or `--at` | Off | Saves the first frame at or after every TIME, such as `10` or `0.5` seconds, keyframe or not, from `--start` to `--end`, up to 3600 of them, as one folder of JPEGs named by time, without downloading the rest. |
 | `--start TIME` | Optional | The beginning | Keeps the video from this time, as seconds, `MM:SS`, or `HH:MM:SS`, with a fraction if needed such as `1:15.25`; a video opens on the first frame at or after it. |
 | `--end TIME` | Optional | The end | Keeps the video up to this time. |

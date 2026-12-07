@@ -18,6 +18,7 @@ from youtube_toolkit.config import (
     DEFAULT_DECISION_BASE_URL,
     DEFAULT_DECISION_MODEL,
     DEFAULT_VISION_MAX_FRAMES,
+    DEFAULT_VISION_MIN_GAP_SECONDS,
     LOCAL_EMBEDDING_CUTOFFS,
     DecisionConfig,
 )
@@ -608,18 +609,34 @@ def test_invalid_ranking_options_fail_before_fetch(monkeypatch, options) -> None
         workflow.sample_vision(VIDEO_ID, **options)
 
 
+def sampler(samples: list[tuple[float, bool, np.ndarray]], calls: list | None = None):
+    """A stand-in for sample_frames over fixed (time, keyframe, image) samples."""
+
+    def sample(_path, start, stop, _ffmpeg, *, interval, width, height, keep=None):
+        if calls is not None:
+            calls.append((start, stop))
+        inside = [sample for sample in samples if start <= sample[0] < stop]
+        if keep is not None:
+            inside = [inside[index] for index in keep]
+        images = [
+            cv2.resize(image, (width, height), interpolation=cv2.INTER_AREA)
+            for _, _, image in inside
+        ]
+        return (
+            [time for time, _, _ in inside],
+            [key for _, key, _ in inside],
+            np.array(images, dtype=np.uint8).reshape(-1, height, width, 3),
+        )
+
+    return sample
+
+
 def test_candidate_grid_reaches_video_end_and_respects_exclusions(
     monkeypatch, tmp_path
 ) -> None:
-    image = chart()
     calls = []
-
-    def decode(_path, start, stop, _ffmpeg, *, width, height):
-        calls.append((start, stop))
-        times = [float(time) for time in np.arange(start + 2.5, stop, 5)]
-        return times, np.repeat(image[None], len(times), axis=0)
-
-    monkeypatch.setattr(frame_selection, "decode_keyframes", decode)
+    samples = [(float(time), True, chart()) for time in np.arange(2.5, 125, 5)]
+    monkeypatch.setattr(frame_selection, "sample_frames", sampler(samples, calls))
     candidates = frame_selection.collect_candidates(
         tmp_path / "video.mp4",
         "ffmpeg",
@@ -631,7 +648,7 @@ def test_candidate_grid_reaches_video_end_and_respects_exclusions(
         distinct=True,
     )
     times = [frame.timestamp_seconds for frame in candidates]
-    assert sorted(calls) == [(0, 60), (60, 120), (120, 125)]
+    assert sorted(set(calls)) == [(0, 60), (60, 120), (120, 125)]
     assert 2.5 in times
     assert 122.5 in times
     assert not any(24 <= time < 75 for time in times)
@@ -799,13 +816,20 @@ def test_distinct_candidates_drop_a_cross_fade_and_a_blank_frame(
     before, after, later = chart(), chart((50, 40, 30, 20)), chart((10, 50, 10, 50))
     fade = ((before.astype(np.uint16) + after) // 2).astype(np.uint8)
     blank = np.zeros_like(before)
-
-    def decode(_path, _start, _stop, _ffmpeg, *, width, height):
-        return [5.0, 15.0, 25.0, 35.0, 45.0], np.stack(
-            [before, fade, after, blank, later]
-        )
-
-    monkeypatch.setattr(frame_selection, "decode_keyframes", decode)
+    keyframes = [5.0, 15.0, 25.0, 35.0, 45.0]
+    images = [before, fade, after, blank, later]
+    monkeypatch.setattr(
+        frame_selection,
+        "decode_keyframes",
+        lambda *_args, **_size: (keyframes, np.stack(images)),
+    )
+    monkeypatch.setattr(
+        frame_selection,
+        "sample_frames",
+        sampler(
+            [(time, True, image) for time, image in zip(keyframes, images, strict=True)]
+        ),
+    )
     directory = tmp_path / "candidates"
     candidates = frame_selection.collect_candidates(
         tmp_path / "video.mp4",
@@ -821,6 +845,44 @@ def test_distinct_candidates_drop_a_cross_fade_and_a_blank_frame(
     assert sorted(directory.iterdir()) == [frame.image_path for frame in candidates]
 
 
+def test_distinct_candidates_catch_each_stretch_where_it_settles(
+    monkeypatch, tmp_path
+) -> None:
+    """A build is caught finished, a keyframe caught mid-wipe gives way to the still scene after it, and a near-copy with more drawn takes the earlier one's place."""
+    finished, scene = chart(), chart((50, 40, 30, 20))
+    wipe = np.hstack([finished[:, :480], scene[:, 480:]])
+    marked = scene.copy()
+    marked[150:162, 870:882] = 0
+    samples = [
+        (0.0, True, chart((20,))),
+        (0.25, False, chart((20, 30))),
+        (0.5, False, chart((20, 30, 40))),
+        (0.75, False, finished),
+        (1.0, False, finished),
+        (1.25, False, finished),
+        (1.5, True, wipe),
+        (1.75, False, scene),
+        (2.0, False, scene),
+        (2.25, False, scene),
+        (2.5, True, marked),
+        (2.75, False, marked),
+    ]
+    monkeypatch.setattr(frame_selection, "sample_frames", sampler(samples))
+    directory = tmp_path / "candidates"
+    candidates = frame_selection.collect_candidates(
+        tmp_path / "video.mp4",
+        "ffmpeg",
+        start=100,
+        duration=3,
+        frame_size=(frame_selection.CANDIDATE_WIDTH, frame_selection.CANDIDATE_HEIGHT),
+        directory=directory,
+        excluded_intervals=[],
+        distinct=True,
+    )
+    assert [frame.timestamp_seconds for frame in candidates] == [101.25, 102.75]
+    assert sorted(directory.iterdir()) == [frame.image_path for frame in candidates]
+
+
 @pytest.mark.parametrize("local_models_only", [False, True])
 def test_decision_model_ranks_first_with_a_decision_key(
     monkeypatch, semantic_video, local_models_only
@@ -829,7 +891,12 @@ def test_decision_model_ranks_first_with_a_decision_key(
 
     def rank(candidates, document, config, *, duration, max_frames, min_gap_seconds):
         assert config == DECISION
-        assert (duration, max_frames) == (120, DEFAULT_VISION_MAX_FRAMES)
+        # Items already keep one frame of each thing shown, so no gap drops an idea shown seconds after another.
+        assert (duration, max_frames, min_gap_seconds) == (
+            120,
+            DEFAULT_VISION_MAX_FRAMES,
+            0,
+        )
         assert document.segments
         assert len(candidates) == 2
         requests = SimpleNamespace(
@@ -847,6 +914,7 @@ def test_decision_model_ranks_first_with_a_decision_key(
     if local_models_only:
         assert result["selection_mode"] == "visual"
         assert saved["decision_model"] is None
+        assert saved["min_gap_seconds"] == DEFAULT_VISION_MIN_GAP_SECONDS
         return
     assert result["selection_mode"] == "decision"
     assert result["warnings"] == [warning]
