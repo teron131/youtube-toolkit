@@ -1,6 +1,7 @@
 """Search discovery, filtering, and semantic ranking."""
 
 from collections.abc import Callable
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from threading import Barrier
 from types import SimpleNamespace
@@ -203,18 +204,14 @@ def test_native_youtube_search_does_not_fetch_transcripts(
     assert search_transcript_side_effects["fetched"] == []
 
 
-def test_default_filters_run_before_youtube_date_metadata_fetch(
+def test_youtube_search_hands_upload_dates_to_youtube(
     monkeypatch,
     search_transcript_side_effects,
 ) -> None:
-    def fake_search_youtube(
-        query: str,
-        *,
-        fetch_limit: int,
-        sort: str,
-    ) -> list[dict]:
-        assert fetch_limit == 60
-        assert sort == "relevance"
+    calls = []
+
+    def fake_search_youtube(query: str, *, fetch_limit: int, sort: str) -> list[dict]:
+        calls.append((query, fetch_limit, sort))
         return [
             {
                 "id": "aaaaaaaaaaa",
@@ -224,40 +221,15 @@ def test_default_filters_run_before_youtube_date_metadata_fetch(
             },
             {
                 "id": "bbbbbbbbbbb",
-                "title": "New enough",
+                "title": "Kept",
                 "view_count": 5_000,
                 "duration": 600,
-            },
-            {
-                "id": "ccccccccccc",
-                "title": "Listed as two months old",
-                "view_count": 5_000,
-                "duration": 600,
-                "timestamp": 1777593600,  # 2026-05-01
-            },
-            {
-                "id": "ddddddddddd",
-                "title": "Listed just before the cutoff",
-                "view_count": 5_000,
-                "duration": 600,
-                "timestamp": 1782604800,  # 2026-06-28
             },
         ]
 
-    upload_dates = {"bbbbbbbbbbb": "20260702", "ddddddddddd": "20260620"}
-    metadata_calls: list[str] = []
-
     class FakeYtDlpClient:
         def metadata(self, video_id: str, *, streams: bool) -> dict:
-            assert not streams
-            metadata_calls.append(video_id)
-            return {
-                "id": video_id,
-                "title": "New enough",
-                "upload_date": upload_dates[video_id],
-                "view_count": 5_000,
-                "duration": 600,
-            }
+            raise AssertionError(f"looked up {video_id}")
 
     monkeypatch.setattr(search_discovery, "search_youtube", fake_search_youtube)
     monkeypatch.setattr(search_workflow, "YtDlpClient", FakeYtDlpClient)
@@ -268,13 +240,32 @@ def test_default_filters_run_before_youtube_date_metadata_fetch(
             limit=5,
             min_views=1_000,
             uploaded_after="2026-07-01",
+            uploaded_before="2026-07-31",
         )
     )
 
-    assert sorted(metadata_calls) == ["bbbbbbbbbbb", "ddddddddddd"]
-    assert [result["video_id"] for result in results] == ["bbbbbbbbbbb"]
-    assert results[0]["upload_date"] == "2026-07-02"
+    assert calls == [
+        ("Claude Fable 5 after:2026-07-01 before:2026-08-01", 15, "relevance")
+    ]
+    assert [(result["video_id"], result["upload_date"]) for result in results] == [
+        ("bbbbbbbbbbb", None)
+    ]
     assert search_transcript_side_effects["fetched"] == []
+
+
+def test_upload_dates_also_take_days_ago() -> None:
+    today = datetime.now(UTC).date()
+
+    resolved = resolve_request(
+        SearchRequest(queries=("TEXT",), uploaded_after="30", uploaded_before="7")
+    )
+
+    assert (resolved.upload_cutoff, resolved.upload_ceiling) == (
+        (today - timedelta(days=30)).isoformat(),
+        (today - timedelta(days=7)).isoformat(),
+    )
+    with pytest.raises(ValueError, match="or a number of days ago"):
+        resolve_request(SearchRequest(queries=("TEXT",), uploaded_before="20261207"))
 
 
 def test_relevance_search_stops_fetching_metadata_once_enough_results_pass(
@@ -290,13 +281,13 @@ def test_relevance_search_stops_fetching_metadata_once_enough_results_pass(
     class FakeYtDlpClient:
         def metadata(self, video_id: str, *, streams: bool) -> dict:
             metadata_calls.append(video_id)
-            return {"id": video_id, "title": video_id, "upload_date": "20260702"}
+            return {"id": video_id, "title": video_id, "view_count": 20_000}
 
     monkeypatch.setattr(search_discovery, "search_youtube", fake_search_youtube)
     monkeypatch.setattr(search_workflow, "YtDlpClient", FakeYtDlpClient)
 
     results = video_results(
-        SearchRequest(queries=("Claude Fable 5",), limit=3, uploaded_after="2026-07-01")
+        SearchRequest(queries=("Claude Fable 5",), limit=3, min_views=1_000)
     )
 
     assert sorted(metadata_calls) == video_ids[:8]

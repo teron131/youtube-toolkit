@@ -116,7 +116,7 @@ def test_wrong_video_reply_writes_no_records_or_results(
     assert not (tmp_path / ".youtube-toolkit").exists()
 
 
-def test_search_listing_asks_for_approximate_upload_dates(monkeypatch) -> None:
+def test_search_listing_requires_every_page(monkeypatch) -> None:
     commands = []
 
     def fake_json(self, command, **_kwargs):
@@ -128,7 +128,6 @@ def test_search_listing_asks_for_approximate_upload_dates(monkeypatch) -> None:
     YtDlpClient().search("Claude Fable 5", fetch=10, sort="relevance")
 
     [command] = commands
-    assert "youtubetab:approximate_date" in command
     assert "youtube:raise_incomplete_data" in command
 
 

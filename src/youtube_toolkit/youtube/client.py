@@ -176,9 +176,6 @@ class YtDlpClient:
                 "--no-warnings",
                 "--dump-single-json",
                 "--flat-playlist",
-                # Results show only how long ago each video was uploaded, which this turns into an approximate timestamp.
-                "--extractor-args",
-                "youtubetab:approximate_date",
                 "--extractor-args",
                 REQUIRE_EVERY_PAGE,
                 "--playlist-end",

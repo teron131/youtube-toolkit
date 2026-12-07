@@ -58,17 +58,12 @@ def search_videos(request: SearchRequest) -> list[VideoResult] | list[ChunkResul
 
 
 def collect_candidates(resolved: ResolvedRequest) -> list[dict[str, Any]]:
-    """Collection oversamples more under an upload-date filter because it discards candidates afterwards."""
+    """Channel listings come longer under an upload-date filter because it discards candidates afterwards, while YouTube search applies the dates itself."""
     request = resolved.request
     fields = required_fields(resolved)
-    date_filtered = resolved.has_upload_bounds
-    date_fetch_limit = resolved.limit * DATE_FILTER_OVERSAMPLE_FACTOR
     if not request.channels:
         entries = youtube_candidates(
-            resolved,
-            fetch_limit=date_fetch_limit
-            if date_filtered
-            else resolved.limit * YOUTUBE_OVERSAMPLE_FACTOR,
+            resolved, fetch_limit=resolved.limit * YOUTUBE_OVERSAMPLE_FACTOR
         )
         # Results keep YouTube's relevance order, so the first `limit` candidates to pass are the results.
         wanted = (
@@ -80,7 +75,9 @@ def collect_candidates(resolved: ResolvedRequest) -> list[dict[str, Any]]:
     candidates: list[dict[str, Any]] = []
     for listing in channel_listings(
         request,
-        limit=date_fetch_limit if date_filtered else resolved.limit,
+        limit=resolved.limit * DATE_FILTER_OVERSAMPLE_FACTOR
+        if resolved.has_upload_bounds
+        else resolved.limit,
     ):
         candidates.extend(
             hydrate_candidates(listing, resolved, fields=fields, newest_first=True)
@@ -103,7 +100,7 @@ def required_fields(resolved: ResolvedRequest) -> frozenset[str]:
         or resolved.max_duration_seconds is not None
     ):
         fields.add("duration")
-    if resolved.has_upload_bounds or native_sort == "recency":
+    if (request.channels and resolved.has_upload_bounds) or native_sort == "recency":
         fields.add("upload_date")
     return frozenset(fields)
 

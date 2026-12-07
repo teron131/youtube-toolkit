@@ -175,10 +175,16 @@ def resolve_request(request: SearchRequest) -> ResolvedRequest:
 
 
 def normalize_filter_date(value: str, option: str) -> str:
+    """A YYYY-MM-DD date, or a number of days before today's UTC date: `7` on 2026-12-07 → `2026-11-30`."""
     try:
+        if value.isdigit():
+            return cutoff_date_for_days(int(value)).isoformat()
         return date.fromisoformat(value).isoformat()
-    except ValueError as error:
-        raise ValueError(f"{option} must be YYYY-MM-DD") from error
+    # OverflowError: a count of days that reaches back before year 1, such as a date typed without dashes.
+    except (ValueError, OverflowError) as error:
+        raise ValueError(
+            f"--{option} must be YYYY-MM-DD or a number of days ago"
+        ) from error
 
 
 @overload

@@ -1,12 +1,11 @@
 """Search candidates from yt-dlp entries, carried through filtering and ranking into public results.
 
-A parsed candidate is its yt-dlp entry plus the canonical video `id`, its `source`, an ISO `upload_date` or None, and an ISO `approximate_upload_date` or None from the relative upload time that search listings show instead of a date.
+A parsed candidate is its yt-dlp entry plus the canonical video `id`, its `source`, and an ISO `upload_date` or None.
 """
 
 from __future__ import annotations
 
 from collections.abc import Callable
-from datetime import UTC, date, datetime, timedelta
 from itertools import zip_longest
 from typing import Any, Literal, NotRequired, TypedDict
 
@@ -15,8 +14,6 @@ from ..schemas import normalize_number, normalize_upload_date
 from .request import ResolvedRequest
 
 CandidateSource = Literal["youtube", "channel"]
-# YouTube rounds the time since upload down ("2 months ago"), so an approximate date is never earlier than the real one; the slack covers yt-dlp counting calendar months, whose length YouTube's may not match, and costs only lookups near the cutoff.
-APPROXIMATE_DATE_SLACK = timedelta(days=7)
 
 
 class SearchVideoFields(TypedDict):
@@ -63,9 +60,6 @@ def parse_candidates(
                 "id": video_id,
                 "source": source,
                 "upload_date": normalize_upload_date(entry.get("upload_date")),
-                "approximate_upload_date": _approximate_upload_date(
-                    entry.get("timestamp")
-                ),
             }
     return list(parsed.values())
 
@@ -217,18 +211,17 @@ def left_out_reason(
         if longest is not None and duration > longest:
             return f"longer than {request.max_duration} (--max-duration)"
 
-    cutoff = resolved.upload_cutoff
-    if cutoff is not None and not _may_be_uploaded_after(
-        candidate, cutoff, allow_missing=allow_missing
-    ):
-        return f"not uploaded since {cutoff}"
-    ceiling = resolved.upload_ceiling
-    if ceiling is not None and checked("upload_date"):
+    # YouTube search applies the upload dates itself (discovery.dated_query).
+    if candidate["source"] == "channel" and checked("upload_date"):
         upload_date = candidate["upload_date"]
-        if upload_date is None:
-            return "without an upload date (--uploaded-before)"
-        if upload_date > ceiling:
-            return f"uploaded after {ceiling} (--uploaded-before)"
+        cutoff, ceiling = resolved.upload_cutoff, resolved.upload_ceiling
+        if cutoff is not None and (upload_date is None or upload_date < cutoff):
+            return f"not uploaded since {cutoff}"
+        if ceiling is not None:
+            if upload_date is None:
+                return "without an upload date (--uploaded-before)"
+            if upload_date > ceiling:
+                return f"uploaded after {ceiling} (--uploaded-before)"
 
     if request.include_channel or request.exclude_channel:
         channel = channel_text(candidate)
@@ -301,26 +294,3 @@ def _video_id(entry: dict[str, Any]) -> str | None:
             if video_id is not None:
                 return video_id
     return None
-
-
-def _approximate_upload_date(timestamp: Any) -> str | None:
-    if not isinstance(timestamp, int | float):
-        return None
-    return datetime.fromtimestamp(timestamp, UTC).date().isoformat()
-
-
-def _may_be_uploaded_after(
-    candidate: dict[str, Any], cutoff: str, *, allow_missing: bool
-) -> bool:
-    """With allow_missing, a candidate without an exact date passes unless its approximate date already puts it before the cutoff."""
-    upload_date = candidate["upload_date"]
-    if upload_date is not None:
-        return upload_date >= cutoff
-    if not allow_missing:
-        return False
-    approximate = candidate["approximate_upload_date"]
-    return (
-        approximate is None
-        or date.fromisoformat(approximate)
-        >= date.fromisoformat(cutoff) - APPROXIMATE_DATE_SLACK
-    )

@@ -27,7 +27,7 @@ youtube video URL_OR_ID ...
 youtube search QUERY ...
         [--semantic chunk|video] [--in-channels CHANNEL ...]
         [--limit N] [--sort relevance|recency|popularity]
-        [--days N] [--uploaded-after YYYY-MM-DD] [--uploaded-before YYYY-MM-DD]
+        [--days N] [--uploaded-after DATE] [--uploaded-before DATE]
         [--min-views N] [--max-views N] [--min-duration TIME] [--max-duration TIME]
         [--include-channel-names TEXT ...] [--exclude-channel-names TEXT ...]
         [--include-titles TEXT ...] [--exclude-titles TEXT ...]
@@ -195,8 +195,8 @@ youtube search "agent memory" --semantic chunk --limit 5
 | `--limit N` | Optional | 10, or 30 inside channels | Returns at most N results. |
 | `--sort ORDER` | Optional | `relevance`, or `recency` inside channels without `--semantic` | Orders by `relevance`, `recency`, or `popularity`; a plain search across YouTube cannot sort by recency. |
 | `--days N` | Optional | Any age | Keeps videos uploaded within the last N days. |
-| `--uploaded-after YYYY-MM-DD` | Optional | Any date | Keeps videos uploaded on or after that date. |
-| `--uploaded-before YYYY-MM-DD` | Optional | Any date | Keeps videos uploaded on or before that date. |
+| `--uploaded-after DATE` | Optional | Any date | Keeps videos uploaded on or after DATE, given as `YYYY-MM-DD` or a number of days ago. |
+| `--uploaded-before DATE` | Optional | Any date | Keeps videos uploaded on or before DATE, given the same way, so `--uploaded-after 30 --uploaded-before 7` keeps those from 30 to 7 days ago. |
 | `--min-views N` | Optional | 10,000 if neither view bound is supplied | Keeps videos with at least N views. |
 | `--max-views N` | Optional | Any count | Keeps videos with at most N views. |
 | `--min-duration TIME` | Optional | 3:00 | Keeps videos at least that long, as seconds, `MM:SS`, or `HH:MM:SS`. |
@@ -208,7 +208,7 @@ youtube search "agent memory" --semantic chunk --limit 5
 
 Search results include a remote `thumbnail` URL when the listing or video metadata provides one.
 
-A `left out` line on stderr counts the videos that each rule removed from what YouTube returned, with the option to change. Override the view and length defaults when the task needs small or short videos, or when that line shows they removed what you were looking for. Date filters and recency sorting are slower because they fetch each video's metadata. Put the query before any option that takes a list, or it is read as one more item of the list.
+A `left out` line on stderr counts the videos that each rule removed from what YouTube returned, with the option to change. Override the view and length defaults when the task needs small or short videos, or when that line shows they removed what you were looking for. Across YouTube, the date options go to YouTube's own search, which keeps videos by date without showing it, so their `upload_date` is usually null; inside channels, date options and recency sorting are slower because they fetch each video's metadata. Put the query before any option that takes a list, or it is read as one more item of the list.
 
 ## Channels
 

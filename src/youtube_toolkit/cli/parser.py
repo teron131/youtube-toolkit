@@ -458,12 +458,13 @@ def _add_search_command(subparsers: argparse._SubParsersAction) -> None:
     search_parser.add_argument(
         "--uploaded-after",
         default=None,
-        metavar="YYYY-MM-DD",
-        help="Only include videos uploaded on or after this date",
+        metavar="DATE",
+        help="Only include videos uploaded on or after DATE, as YYYY-MM-DD or a number of days ago",
     )
     search_parser.add_argument(
         "--uploaded-before",
-        help="Only include videos uploaded on or before YYYY-MM-DD",
+        metavar="DATE",
+        help="Only include videos uploaded on or before DATE, as YYYY-MM-DD or a number of days ago",
     )
     search_parser.add_argument(
         "--days",

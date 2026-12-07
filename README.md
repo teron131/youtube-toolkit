@@ -85,7 +85,7 @@ youtube video URL_OR_ID ...
 youtube search QUERY ...
         [--semantic chunk|video] [--in-channels CHANNEL ...]
         [--limit N] [--sort relevance|recency|popularity]
-        [--days N] [--uploaded-after YYYY-MM-DD] [--uploaded-before YYYY-MM-DD]
+        [--days N] [--uploaded-after DATE] [--uploaded-before DATE]
         [--min-views N] [--max-views N] [--min-duration TIME] [--max-duration TIME]
         [--include-channel-names TEXT ...] [--exclude-channel-names TEXT ...]
         [--include-titles TEXT ...] [--exclude-titles TEXT ...]

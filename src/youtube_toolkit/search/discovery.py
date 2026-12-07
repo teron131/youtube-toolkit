@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from concurrent.futures import ThreadPoolExecutor
+from datetime import date, timedelta
 from functools import partial
 from itertools import chain
 from typing import Any
@@ -24,7 +25,10 @@ def youtube_candidates(
 ) -> list[dict[str, Any]]:
     """The fetch budget is split across the queries, since each supplies only its share of the merged results."""
     youtube_sort = "popularity" if resolved.sort == "popularity" else "relevance"
-    queries = tuple(dict.fromkeys(resolved.request.queries))
+    queries = tuple(
+        dated_query(query, resolved)
+        for query in dict.fromkeys(resolved.request.queries)
+    )
     per_query_limit = -(-fetch_limit // len(queries))
     # executor.map preserves query order even when later requests finish first.
     with ThreadPoolExecutor(max_workers=MAX_CONCURRENT_DISCOVERY_FETCHES) as executor:
@@ -39,6 +43,20 @@ def youtube_candidates(
     else:
         entries = list(chain.from_iterable(entry_lists))
     return parse_candidates(entries, source="youtube")
+
+
+def dated_query(query: str, resolved: ResolvedRequest) -> str:
+    """YouTube search keeps uploads from the `after:` date on and only those before the `before:` date, so the ceiling goes in as the next day: TEXT from 2026-07-01 to 2026-07-31 → `TEXT after:2026-07-01 before:2026-08-01`.
+
+    YouTube then keeps results by date without showing one, so they are not checked again, and the occasional later video it lets past `before:` stays.
+    """
+    terms = [query]
+    if resolved.upload_cutoff is not None:
+        terms.append(f"after:{resolved.upload_cutoff}")
+    if resolved.upload_ceiling is not None:
+        next_day = date.fromisoformat(resolved.upload_ceiling) + timedelta(days=1)
+        terms.append(f"before:{next_day.isoformat()}")
+    return " ".join(terms)
 
 
 def search_youtube(
