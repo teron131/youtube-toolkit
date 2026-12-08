@@ -1,4 +1,4 @@
-"""Decode video keyframes, samples through every frame, or the frames at given times into RGB arrays and audio into mono PCM, judge whether a cut range arrived whole, and read a picture's size and frame rate, through bounded FFmpeg subprocesses.
+"""Decode video keyframes, samples through every frame on the processor or a hardware decoder that a one-frame trial finds working, or the frames at given times into RGB arrays and audio into mono PCM, judge whether a cut range arrived whole, and read a picture's size and frame rate, through bounded FFmpeg subprocesses.
 
 NumPy loads only when decoding is requested, keeping imports usable without the optional media dependencies.
 """
@@ -43,6 +43,16 @@ SHOWINFO_ROUNDING_SECONDS = 1e-6
 SAMPLE_RATE = 16_000
 # YouTube gives a video's length in whole seconds, so a range that runs to the end can come out up to a second short.
 RANGE_SHORTFALL_SECONDS = 1.0
+# Each hardware decoding method FFmpeg can name, with the frame format that keeps decoded frames on the device, in the order hardware_method tries them.
+# A named method, unlike -hwaccel auto, holds frames on the device until a selection has dropped most of them, and has FFmpeg use its own decoder for a codec such as AV1 whose default decoder runs only on the processor.
+HARDWARE_METHODS = {
+    "cuda": "cuda",
+    "videotoolbox": "videotoolbox_vld",
+    "d3d11va": "d3d11",
+    "vaapi": "vaapi",
+}
+# Hardware decoders give YouTube's 8- and 10-bit videos as these formats.
+HARDWARE_DOWNLOAD = "hwdownload,format=nv12|p010le"
 
 
 def run_ffmpeg(
@@ -115,10 +125,12 @@ def sample_frames(
     interval: float,
     width: int,
     height: int,
+    hardware: str | None,
     keep: Sequence[int] | None = None,
 ) -> tuple[list[float], list[bool], list[np.ndarray]]:
     """Every keyframe from `start` to `stop` seconds and, between keyframes, each frame at least `interval` seconds after the last one taken, with their absolute times and which are keyframes.
 
+    hardware names a method from hardware_method to decode on, or None for the processor; both give the same frames.
     keep names samples by their position among those of a call with the same window and interval, which takes the same frames at any size; None keeps every sample, and an empty keep is not allowed.
     Unlike decode_keyframes this decodes every frame in the window.
     A timestamp count that disagrees with the decoded frames raises ValueError.
@@ -129,10 +141,7 @@ def sample_frames(
     frames, log = _decode(
         ffmpeg_path,
         _sampling(
-            video_path,
-            start,
-            stop,
-            f"{selection},showinfo,{_frame_filter(width, height)}",
+            video_path, start, stop, hardware, selection, _frame_filter(width, height)
         ),
         width=width,
         height=height,
@@ -164,6 +173,7 @@ def sample_frame_pairs(
     interval: float,
     small: tuple[int, int],
     large: tuple[int, int],
+    hardware: str | None,
 ) -> Iterator[tuple[float, bool, np.ndarray, np.ndarray]]:
     """sample_frames' samples at two sizes from one decode, each as its absolute time, whether it is a keyframe, and its small and large frames, byte for byte what sample_frames gives at each size.
 
@@ -181,7 +191,9 @@ def sample_frame_pairs(
             video_path,
             start,
             stop,
-            f"{_selection(interval)},showinfo,split[a][b];"
+            hardware,
+            _selection(interval),
+            "split[a][b];"
             f"[a]{_frame_filter(small_width, small_height)},format=rgb24,pad={width}:{small_height}:0:0[s];"
             f"[b]{_frame_filter(width, height)},format=rgb24[l];[l][s]vstack",
         ),
@@ -256,6 +268,36 @@ def sample_frame_pairs(
     found = len(SHOWINFO_KEYED_PTS_TIME.findall(b"".join(log)))
     if found != read:
         raise ValueError(f"FFmpeg reported {found} sample timestamps for {read} frames")
+
+
+def hardware_method(video_path: Path, ffmpeg_path: str) -> str | None:
+    """The first of HARDWARE_METHODS that decodes this video's first frame on this machine, or None when none does and decoding stays on the processor.
+
+    A named method that cannot start, for want of a device, a decoder for the codec, or access from a sandbox, fails or gives no frame here, where it would otherwise stop a whole decode.
+    """
+    for method in HARDWARE_METHODS:
+        try:
+            frames, _ = _decode(
+                ffmpeg_path,
+                [
+                    "-nostats",
+                    *_hardware_options(method),
+                    "-i",
+                    str(video_path),
+                    "-frames:v",
+                    "1",
+                    "-vf",
+                    f"{HARDWARE_DOWNLOAD},{_frame_filter(16, 16)}",
+                ],
+                width=16,
+                height=16,
+            )
+        # A file FFmpeg cannot read fails the decode that follows with FFmpeg's own error, so here it only rules the method out.
+        except (RuntimeError, ValueError):
+            continue
+        if frames:
+            return method
+    return None
 
 
 def decode_frame(
@@ -344,13 +386,18 @@ def _selection(interval: float) -> str:
     )
 
 
-def _sampling(video_path: Path, start: float, stop: float, filters: str) -> list[str]:
-    """Arguments that decode every frame from `start` to `stop` seconds through filters."""
+def _sampling(
+    video_path: Path,
+    start: float,
+    stop: float,
+    hardware: str | None,
+    selection: str,
+    scaling: str,
+) -> list[str]:
+    """Arguments that decode every frame from `start` to `stop` seconds and pass those selection takes through scaling."""
     return [
         *BULK_DECODE_OPTIONS,
-        # A hardware decoder, where FFmpeg has one for the codec, takes this every-frame decoding off the CPU at the cost of a longer run, since windows queue on it; auto rather than a named method, since a named one that cannot start, as inside a sandbox, can decode AV1 to no frames instead of falling back to software.
-        "-hwaccel",
-        "auto",
+        *_hardware_options(hardware),
         "-ss",
         str(start),
         # As an output option -t would wait for an output frame past the window, which a selection may never let through, so FFmpeg would decode to the end of the file.
@@ -359,10 +406,16 @@ def _sampling(video_path: Path, start: float, stop: float, filters: str) -> list
         "-i",
         str(video_path),
         "-vf",
-        filters,
+        f"{selection},{HARDWARE_DOWNLOAD + ',' if hardware else ''}showinfo,{scaling}",
         "-fps_mode",
         "passthrough",
     ]
+
+
+def _hardware_options(hardware: str | None) -> list[str]:
+    if hardware is None:
+        return []
+    return ["-hwaccel", hardware, "-hwaccel_output_format", HARDWARE_METHODS[hardware]]
 
 
 def _decode(

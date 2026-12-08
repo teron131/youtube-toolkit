@@ -1,8 +1,10 @@
 """Vision frame sampling, ranking routes, and artifacts."""
 
+from collections import Counter
 import json
 from pathlib import Path
 import subprocess
+import threading
 from types import SimpleNamespace
 
 import cv2
@@ -612,7 +614,9 @@ def test_invalid_ranking_options_fail_before_fetch(monkeypatch, options) -> None
 def sampler(samples: list[tuple[float, bool, np.ndarray]], calls: list | None = None):
     """A stand-in for sample_frames over fixed (time, keyframe, image) samples."""
 
-    def sample(_path, start, stop, _ffmpeg, *, interval, width, height, keep=None):
+    def sample(
+        _path, start, stop, _ffmpeg, *, interval, width, height, hardware, keep=None
+    ):
         if calls is not None:
             calls.append((start, stop))
         inside = [sample for sample in samples if start <= sample[0] < stop]
@@ -634,7 +638,7 @@ def sampler(samples: list[tuple[float, bool, np.ndarray]], calls: list | None = 
 def pair_sampler(samples: list[tuple[float, bool, np.ndarray]], calls: list | None):
     """A stand-in for sample_frame_pairs over the same samples as sampler."""
 
-    def sample(_path, start, stop, _ffmpeg, *, interval, small, large):
+    def sample(_path, start, stop, _ffmpeg, *, interval, small, large, hardware):
         if calls is not None:
             calls.append((start, stop))
         for time, key, image in samples:
@@ -654,6 +658,7 @@ def samples_from(request, monkeypatch):
     """Serve samples through either way of settling candidates, which must pick the same frames."""
 
     def serve(samples: list[tuple[float, bool, np.ndarray]], calls: list | None = None):
+        monkeypatch.setattr(settling, "hardware_method", lambda *_args: None)
         monkeypatch.setattr(
             settling,
             "_decodes_once",
@@ -951,6 +956,51 @@ def test_distinct_candidates_settle_stretches_across_window_edges(
         119.75,
         121.25,
     ]
+
+
+def test_windows_decode_on_the_processor_and_through_hardware_beside_it(
+    monkeypatch, tmp_path
+) -> None:
+    """While every worker is busy, DECODE_WORKERS windows decode on the processor and HARDWARE_WORKERS through the hardware method, and windows still come back in time order."""
+    workers = settling.DECODE_WORKERS + settling.HARDWARE_WORKERS
+    windows = workers + 2
+    busy = threading.Barrier(workers, timeout=10)
+    methods: dict[float, str | None] = {}
+
+    def sample(_path, start, stop, _ffmpeg, *, interval, small, large, hardware):
+        methods[start] = hardware
+        if start < workers * settling.DECODE_WINDOW_SECONDS:
+            busy.wait()
+        image = chart()
+        yield (
+            start + 1,
+            True,
+            cv2.resize(image, small, interpolation=cv2.INTER_AREA),
+            cv2.resize(image, large, interpolation=cv2.INTER_AREA),
+        )
+
+    monkeypatch.setattr(settling, "hardware_method", lambda *_args: "cuda")
+    monkeypatch.setattr(settling, "_decodes_once", lambda *_args: True)
+    monkeypatch.setattr(settling, "sample_frame_pairs", sample)
+
+    times = [
+        time
+        for window_times, _ in settling.window_frames(
+            tmp_path / "video.mp4",
+            "ffmpeg",
+            windows * settling.DECODE_WINDOW_SECONDS,
+            (frame_selection.CANDIDATE_WIDTH, frame_selection.CANDIDATE_HEIGHT),
+            settled=True,
+        )
+        for time in window_times
+    ]
+
+    starts = [window * settling.DECODE_WINDOW_SECONDS for window in range(windows)]
+    assert times == [start + 1 for start in starts]
+    assert Counter(methods[start] for start in starts[:workers]) == {
+        None: settling.DECODE_WORKERS,
+        "cuda": settling.HARDWARE_WORKERS,
+    }
 
 
 @pytest.mark.parametrize("local_models_only", [False, True])

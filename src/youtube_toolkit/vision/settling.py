@@ -1,4 +1,4 @@
-"""Read a video's frames for candidates one window at a time, several windows decoding at once and coming back in time order: its keyframes, or the frame where the stretch after each keyframe settles, found from small samples through every frame.
+"""Read a video's frames for candidates one window at a time, several windows decoding at once and coming back in time order: its keyframes, or the frame where the stretch after each keyframe settles, found from small samples through every frame, which decode on the processor and, where the machine has one, a hardware decoder too.
 
 YouTube encodes place a keyframe at most cuts and otherwise every few seconds, so the stretch from one keyframe to the next is one shot or part of one. Where it settles is known only once the next keyframe closes it, so its full-size frames are either held until then, from one decode at both sizes, or decoded a second time.
 """
@@ -12,12 +12,14 @@ from dataclasses import dataclass
 from itertools import accumulate, pairwise
 import math
 from pathlib import Path
+from queue import Queue
 
 import numpy as np
 import psutil
 
 from ..ffmpeg_utils import (
     decode_keyframes,
+    hardware_method,
     picture_size,
     sample_frame_pairs,
     sample_frames,
@@ -25,11 +27,13 @@ from ..ffmpeg_utils import (
 from .pixels import DETECTOR_HEIGHT, DETECTOR_WIDTH, ink_share, pixel_change, small_gray
 
 DECODE_WINDOW_SECONDS = 60
-# FFmpeg decodes keyframes alone on one core whatever its thread count, so windows decode side by side. At most this many windows are held in memory.
+# FFmpeg decodes keyframes alone on one core whatever its thread count, so windows decode side by side on the processor.
 DECODE_WORKERS = 4
+# Where a hardware method works, this many more windows decode through it beside the processor's: they spend most of their time waiting on the decoder chip, so they add speed where more processor windows would compete for its cores.
+HARDWARE_WORKERS = DECODE_WORKERS
 # The most full-size frames one decode holds for a window: the stretch its worker is in, the stretches across its edges, and a pick for each stretch, with YouTube's longest stretch at 7 s of samples.
 HELD_FRAMES_PER_WINDOW = 100
-# Frames up to 540p always decode once, since holding them for every window takes well under a gigabyte.
+# Frames up to 540p always decode once, since holding them for every window takes at most 1.4 GB, with hardware workers too.
 ALWAYS_ONCE_PIXELS = 960 * 540
 SAMPLE_SECONDS = 0.25
 # Cuts, fades, and pop-in animations move a sample's pixels from the last one's by more than this share of the grey range on average; drawing strokes, sparkles, and subtitle swaps by less.
@@ -53,19 +57,26 @@ def window_frames(
         width, height = frame_size
         yield from _in_order(
             duration,
-            lambda first, last: decode_keyframes(
+            lambda first, last, _: decode_keyframes(
                 video_path, first, last, ffmpeg_path, width=width, height=height
             ),
+            None,
         )
-    elif _decodes_once(video_path, frame_size):
-        yield from _settled_in_one_decode(video_path, ffmpeg_path, duration, frame_size)
+        return
+    hardware = hardware_method(video_path, ffmpeg_path)
+    if _decodes_once(video_path, frame_size, hardware):
+        yield from _settled_in_one_decode(
+            video_path, ffmpeg_path, duration, frame_size, hardware
+        )
     else:
         yield from _settled_in_two_decodes(
-            video_path, ffmpeg_path, duration, frame_size
+            video_path, ffmpeg_path, duration, frame_size, hardware
         )
 
 
-def _decodes_once(video_path: Path, frame_size: tuple[int, int]) -> bool:
+def _decodes_once(
+    video_path: Path, frame_size: tuple[int, int], hardware: str | None
+) -> bool:
     """Larger frames decode once only when the video's picture is no smaller, since scaling every sample up gains no time over a second decode and takes several times the processor, and when free memory holds the full-size frames it keeps for every window at once."""
     width, height = frame_size
     if width * height <= ALWAYS_ONCE_PIXELS:
@@ -73,13 +84,17 @@ def _decodes_once(video_path: Path, frame_size: tuple[int, int]) -> bool:
     picture_width, picture_height = picture_size(video_path)
     return (
         min(width / picture_width, height / picture_height) <= 1
-        and (DECODE_WORKERS + 1) * HELD_FRAMES_PER_WINDOW * width * height * 3
+        and (len(_workers(hardware)) + 1) * HELD_FRAMES_PER_WINDOW * width * height * 3
         <= psutil.virtual_memory().available
     )
 
 
 def _settled_in_one_decode(
-    video_path: Path, ffmpeg_path: str, duration: float, frame_size: tuple[int, int]
+    video_path: Path,
+    ffmpeg_path: str,
+    duration: float,
+    frame_size: tuple[int, int],
+    hardware: str | None,
 ) -> Iterator[_Frames]:
     """Each window's worker settles the stretches that open and close inside it; a stretch across window edges is settled here once the window that closes it arrives, from the frames its windows kept."""
     ink: list[float] = []
@@ -93,9 +108,9 @@ def _settled_in_one_decode(
     previous = None
     yielded = 0
 
-    def decode(first: float, last: float) -> _Window:
+    def decode(first: float, last: float, method: str | None) -> _Window:
         return _decode_window(
-            video_path, ffmpeg_path, first, last, frame_size, opens=first == 0
+            video_path, ffmpeg_path, first, last, frame_size, method, opens=first == 0
         )
 
     def settle_open(closed: int) -> None:
@@ -103,7 +118,7 @@ def _settled_in_one_decode(
             index = opened + _settle(ink[opened:closed], still[opened:closed])
             picks[owners[index]][index] = held[index]
 
-    for number, window in enumerate(_in_order(duration, decode)):
+    for number, window in enumerate(_in_order(duration, decode, hardware)):
         offset = len(times)
         if window.first_gray is not None:
             window.still[0] = (
@@ -157,6 +172,7 @@ def _decode_window(
     first: float,
     last: float,
     frame_size: tuple[int, int],
+    hardware: str | None,
     *,
     opens: bool,
 ) -> _Window:
@@ -174,6 +190,7 @@ def _decode_window(
             interval=SAMPLE_SECONDS,
             small=(DETECTOR_WIDTH, DETECTOR_HEIGHT),
             large=frame_size,
+            hardware=hardware,
         )
     ):
         gray = small_gray(small)
@@ -211,7 +228,11 @@ def _picked(picks: dict[int, np.ndarray], times: list[float]) -> _Frames:
 
 
 def _settled_in_two_decodes(
-    video_path: Path, ffmpeg_path: str, duration: float, frame_size: tuple[int, int]
+    video_path: Path,
+    ffmpeg_path: str,
+    duration: float,
+    frame_size: tuple[int, int],
+    hardware: str | None,
 ) -> Iterator[_Frames]:
     """Small samples from a first decode find where every stretch settles, and a second decode takes those samples at full size."""
     counts: list[int] = []
@@ -221,7 +242,7 @@ def _settled_in_two_decodes(
     previous = None
     for _, window_keys, images in _in_order(
         duration,
-        lambda first, last: sample_frames(
+        lambda first, last, method: sample_frames(
             video_path,
             first,
             last,
@@ -229,7 +250,9 @@ def _settled_in_two_decodes(
             interval=SAMPLE_SECONDS,
             width=DETECTOR_WIDTH,
             height=DETECTOR_HEIGHT,
+            hardware=method,
         ),
+        hardware,
     ):
         counts.append(len(window_keys))
         keys += window_keys
@@ -258,7 +281,7 @@ def _settled_in_two_decodes(
     ]
     width, height = frame_size
 
-    def fetch(first: float, last: float) -> _Frames:
+    def fetch(first: float, last: float, method: str | None) -> _Frames:
         keep = keeps[int(first) // DECODE_WINDOW_SECONDS]
         if not keep:
             return [], []
@@ -270,11 +293,12 @@ def _settled_in_two_decodes(
             interval=SAMPLE_SECONDS,
             width=width,
             height=height,
+            hardware=method,
             keep=keep,
         )
         return times, images
 
-    yield from _in_order(duration, fetch)
+    yield from _in_order(duration, fetch, hardware)
 
 
 def _settle(ink: list[float], still: list[bool]) -> int:
@@ -297,17 +321,49 @@ def _settle(ink: list[float], still: list[bool]) -> int:
     return best
 
 
-def _in_order[T](duration: float, decode: Callable[[float, float], T]) -> Iterator[T]:
-    """decode's result for each DECODE_WINDOW_SECONDS window from its start to its stop, in time order."""
-    with ThreadPoolExecutor(DECODE_WORKERS) as executor:
+def _in_order[T](
+    duration: float,
+    decode: Callable[[float, float, str | None], T],
+    hardware: str | None,
+) -> Iterator[T]:
+    """decode's result for each DECODE_WINDOW_SECONDS window in time order, decode taking the window's start and stop and the hardware method to decode it with, or None for the processor.
+
+    Each window goes to the worker free longest, so the faster side takes more windows.
+    Every worker's window, plus the one last yielded, may be held at once.
+    """
+    workers = _workers(hardware)
+    free: Queue[str | None] = Queue()
+    for method in workers:
+        free.put(method)
+
+    def run(first: float, last: float) -> T:
+        # There are as many threads as workers, so a worker is always free when a run starts.
+        method = free.get()
+        try:
+            return decode(first, last, method)
+        finally:
+            free.put(method)
+
+    with ThreadPoolExecutor(len(workers)) as executor:
         pending: deque[Future[T]] = deque()
         for start in range(0, math.ceil(duration), DECODE_WINDOW_SECONDS):
             pending.append(
                 executor.submit(
-                    decode, start, min(duration, start + DECODE_WINDOW_SECONDS)
+                    run, start, min(duration, start + DECODE_WINDOW_SECONDS)
                 )
             )
-            if len(pending) == DECODE_WORKERS:
+            if len(pending) == len(workers):
                 yield pending.popleft().result()
         while pending:
             yield pending.popleft().result()
+
+
+def _workers(hardware: str | None) -> list[str | None]:
+    """The method each worker decodes with, None for the processor.
+
+    Hardware workers come first and so take the first windows: where hardware is slower per window that costs a short video little, and where the processor is far slower, as for AV1, it saves most of the time.
+    """
+    hardware_workers: list[str | None] = (
+        [hardware] * HARDWARE_WORKERS if hardware else []
+    )
+    return hardware_workers + [None] * DECODE_WORKERS

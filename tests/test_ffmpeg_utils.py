@@ -166,9 +166,11 @@ def test_sample_frames_bound_decoding_to_the_window_and_take_kept_positions(
         interval=0.25,
         width=320,
         height=180,
+        hardware=None,
         keep=[4, 9],
     )
     (command,) = calls
+    assert "-hwaccel" not in command
     assert command.index("-ss") < command.index("-t") < command.index("-i")
     assert command[command.index("-t") + 1] == "10"
     assert command[command.index("-vf") + 1].startswith(
@@ -204,13 +206,23 @@ def test_sample_frame_pairs_split_each_stacked_sample_within_the_window(
             interval=0.25,
             small=(3, 2),
             large=(8, 4),
+            hardware="cuda",
         )
     )
 
     (command,) = calls
+    hwaccel = command.index("-hwaccel")
+    assert command[hwaccel : hwaccel + 4] == [
+        "-hwaccel",
+        "cuda",
+        "-hwaccel_output_format",
+        "cuda",
+    ]
+    assert hwaccel < command.index("-i")
     graph = command[command.index("-vf") + 1]
     assert graph.startswith("select=eq(key\\,1)+isnan(prev_selected_t)")
-    assert "showinfo,split[a][b]" in graph
+    # Only the selected samples leave the device.
+    assert "0.25),hwdownload,format=nv12|p010le,showinfo,split[a][b]" in graph
     assert graph.endswith("[l][s]vstack")
     assert [(time, key) for time, key, _, _ in samples] == [
         (60.0, True),
@@ -228,10 +240,57 @@ def test_sample_frame_pairs_reject_timestamp_count_mismatch(
 ) -> None:
     fake_ffmpeg(monkeypatch, stacked_samples(2), b"")
     samples = ffmpeg_utils.sample_frame_pairs(
-        tmp_path / "v.mp4", 0, 10, "ffmpeg", interval=0.25, small=(3, 2), large=(8, 4)
+        tmp_path / "v.mp4",
+        0,
+        10,
+        "ffmpeg",
+        interval=0.25,
+        small=(3, 2),
+        large=(8, 4),
+        hardware=None,
     )
     with pytest.raises(ValueError, match="0 sample timestamps for 1 frames"):
         list(samples)
+
+
+@pytest.mark.parametrize(
+    ("outcomes", "method"),
+    [
+        (
+            {
+                "cuda": RuntimeError("Device creation failed"),
+                "videotoolbox": 0,
+                "d3d11va": 1,
+            },
+            "d3d11va",
+        ),
+        ({"cuda": 1}, "cuda"),
+        ({}, None),
+    ],
+)
+def test_hardware_method_takes_the_first_method_that_decodes_a_frame(
+    monkeypatch, tmp_path, outcomes, method
+) -> None:
+    """Each method in outcomes fails with its error or gives that many frames, and every other method fails."""
+    tried: list[str] = []
+
+    def decode(ffmpeg_path, arguments, *, width, height):
+        hwaccel = arguments[arguments.index("-hwaccel") + 1]
+        tried.append(hwaccel)
+        assert arguments.index("-hwaccel_output_format") < arguments.index("-i")
+        assert arguments[arguments.index("-vf") + 1].startswith(
+            "hwdownload,format=nv12|p010le,"
+        )
+        outcome = outcomes.get(hwaccel, RuntimeError("Unrecognized hwaccel"))
+        if isinstance(outcome, Exception):
+            raise outcome
+        return [np.zeros((height, width, 3), dtype=np.uint8)] * outcome, b""
+
+    monkeypatch.setattr(ffmpeg_utils, "_decode", decode)
+
+    assert ffmpeg_utils.hardware_method(tmp_path / "v.mp4", "ffmpeg") == method
+    order = ["cuda", "videotoolbox", "d3d11va", "vaapi"]
+    assert tried == (order[: order.index(method) + 1] if method else order)
 
 
 def test_decode_keyframes_rejects_timestamp_count_mismatch(
