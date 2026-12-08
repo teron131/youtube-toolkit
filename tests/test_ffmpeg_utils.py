@@ -222,7 +222,7 @@ def test_sample_frame_pairs_split_each_stacked_sample_within_the_window(
     graph = command[command.index("-vf") + 1]
     assert graph.startswith("select=eq(key\\,1)+isnan(prev_selected_t)")
     # Only the selected samples leave the device.
-    assert "0.25),hwdownload,format=nv12|p010le,showinfo,split[a][b]" in graph
+    assert "0.25),hwdownload,format=nv12,showinfo,split[a][b]" in graph
     assert graph.endswith("[l][s]vstack")
     assert [(time, key) for time, key, _, _ in samples] == [
         (60.0, True),
@@ -279,7 +279,7 @@ def test_hardware_method_takes_the_first_method_that_decodes_a_frame(
         tried.append(hwaccel)
         assert arguments.index("-hwaccel_output_format") < arguments.index("-i")
         assert arguments[arguments.index("-vf") + 1].startswith(
-            "hwdownload,format=nv12|p010le,"
+            "hwdownload,format=nv12,"
         )
         outcome = outcomes.get(hwaccel, RuntimeError("Unrecognized hwaccel"))
         if isinstance(outcome, Exception):

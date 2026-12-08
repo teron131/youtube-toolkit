@@ -51,8 +51,8 @@ HARDWARE_METHODS = {
     "d3d11va": "d3d11",
     "vaapi": "vaapi",
 }
-# Hardware decoders give YouTube's 8- and 10-bit videos as these formats.
-HARDWARE_DOWNLOAD = "hwdownload,format=nv12|p010le"
+# Hardware decoders give 8-bit video, as the SDR streams downloads rank first are, in this format. A 10-bit video fails hardware_method's trial and decodes on the processor: FFmpeg settles the format before it sees a frame, so offering p010le beside nv12 never takes effect.
+HARDWARE_DOWNLOAD = "hwdownload,format=nv12"
 
 
 def run_ffmpeg(

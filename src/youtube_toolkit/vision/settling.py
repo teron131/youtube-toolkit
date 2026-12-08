@@ -361,7 +361,7 @@ def _in_order[T](
 def _workers(hardware: str | None) -> list[str | None]:
     """The method each worker decodes with, None for the processor.
 
-    Hardware workers come first and so take the first windows: where hardware is slower per window that costs a short video little, and where the processor is far slower, as for AV1, it saves most of the time.
+    Hardware workers come first and so take the first windows: where hardware is slower per window that costs a short video little, and where the processor is far slower, it saves most of the time.
     """
     hardware_workers: list[str | None] = (
         [hardware] * HARDWARE_WORKERS if hardware else []
