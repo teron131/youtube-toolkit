@@ -95,18 +95,11 @@ def download_media(
     """
     metadata = VideoMetadata.from_yt_dlp(payload)
     first, last, section = _download_range(metadata, start, end)
-    labels = ([] if kind == "audio" else [quality]) + _range_labels(section)
-    extension = "m4a" if kind == "audio" else "mp4"
+    path = media_path(
+        payload, kind, quality=quality, start=start, end=end, output=output
+    )
+    path.parent.mkdir(parents=True, exist_ok=True)
     height = None if kind == "audio" else DOWNLOAD_SIZES[quality][1]
-    path = Path.cwd() / f"{filename_stem(metadata, '_'.join(labels))}.{extension}"
-    if output is not None:
-        # yt-dlp writes the container the extension names, so any other would hold something its name does not say.
-        if output.suffix != f".{extension}":
-            raise ValueError(
-                f"A {kind} download is saved as .{extension}, so its output path must end in .{extension}: {output}"
-            )
-        path = output.absolute()
-        path.parent.mkdir(parents=True, exist_ok=True)
     reused = (
         path.exists()
         and not fresh
@@ -130,6 +123,30 @@ def download_media(
     if kind == "video":
         result["fps"] = frame_rate(path)
     return result
+
+
+def media_path(
+    payload: dict[str, Any],
+    kind: MediaKind,
+    *,
+    quality: DownloadQuality,
+    start: float | None,
+    end: float | None,
+    output: Path | None,
+) -> Path:
+    """The file download_media saves the same request to, raising its ValueError for a range or output it refuses."""
+    metadata = VideoMetadata.from_yt_dlp(payload)
+    _, _, section = _download_range(metadata, start, end)
+    extension = "m4a" if kind == "audio" else "mp4"
+    if output is None:
+        labels = ([] if kind == "audio" else [quality]) + _range_labels(section)
+        return Path.cwd() / f"{filename_stem(metadata, '_'.join(labels))}.{extension}"
+    # yt-dlp writes the container the extension names, so any other would hold something its name does not say.
+    if output.suffix != f".{extension}":
+        raise ValueError(
+            f"A {kind} download is saved as .{extension}, so its output path must end in .{extension}: {output}"
+        )
+    return output.absolute()
 
 
 def download_frames(

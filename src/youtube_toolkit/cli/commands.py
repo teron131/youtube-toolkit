@@ -24,6 +24,7 @@ from ..download import (
     download_frames_at,
     download_frames_every,
     download_media,
+    media_path,
 )
 from ..execution import collect_concurrently, step
 from ..identity import normalize_youtube_url, parse_video_ids
@@ -91,6 +92,8 @@ DOWNLOAD_KIND_OPTIONS = {
 }
 # The columns a --batch CSV may have; only video is required.
 BATCH_COLUMNS = ("video", "start", "end", "output")
+# Ranges downloading at once; each yt-dlp process also waits for one of the machine's shared slots.
+BATCH_WORKERS = 4
 # The --every value that keeps one frame per visible change, rather than one per interval.
 EVERY_CHANGE = "change"
 
@@ -283,30 +286,64 @@ def _batch(
         partial(client.metadata, streams=True),
         max_workers=MAX_CONCURRENT_METADATA_FETCHES,
     )
-    results: list[dict[str, Any]] = []
-    failed = 0
-    for number, range_ in enumerate(ranges, start=1):
-        url = normalize_youtube_url(range_.video_id)
-        entry = {"url": url, "start": range_.start, "end": range_.end}
-        step("%s, range %d of %d", url, number, len(ranges))
+    quality = args.quality or DEFAULT_DOWNLOAD_QUALITY
+
+    def payload(range_: BatchRange) -> dict[str, Any]:
+        if range_.video_id in failures:
+            raise failures[range_.video_id]
+        return payloads[range_.video_id]
+
+    def target(index: int) -> Path | int:
+        """The file a row saves to, or the row itself when it fails before saving anything."""
+        range_ = ranges[index]
         try:
-            if range_.video_id in failures:
-                raise failures[range_.video_id]
-            download = download_media(
-                payloads[range_.video_id],
+            return media_path(
+                payload(range_),
                 args.download,
-                quality=args.quality or DEFAULT_DOWNLOAD_QUALITY,
+                quality=quality,
                 start=range_.start,
                 end=range_.end,
-                fresh=bool(args.fresh),
-                client=client,
                 output=range_.output,
             )
-        except (RuntimeError, ValueError, OSError) as error:
-            failed += 1
-            results.append({**entry, "error": str(error)})
-        else:
-            results.append({**entry, "download": download})
+        except (RuntimeError, ValueError, OSError):
+            return index
+
+    def run(rows: list[int]) -> dict[int, dict[str, Any]]:
+        entries: dict[int, dict[str, Any]] = {}
+        for index in rows:
+            range_ = ranges[index]
+            url = normalize_youtube_url(range_.video_id)
+            entry = {"url": url, "start": range_.start, "end": range_.end}
+            step("%s, range %d of %d", url, index + 1, len(ranges))
+            try:
+                download = download_media(
+                    payload(range_),
+                    args.download,
+                    quality=quality,
+                    start=range_.start,
+                    end=range_.end,
+                    fresh=bool(args.fresh),
+                    client=client,
+                    output=range_.output,
+                )
+            except (RuntimeError, ValueError, OSError) as error:
+                entries[index] = {**entry, "error": str(error)}
+            else:
+                entries[index] = {**entry, "download": download}
+        return entries
+
+    # Rows saving to one file run in row order, as they would alone, so later ones reuse it; different files download side by side.
+    files: dict[Path | int, list[int]] = {}
+    for index in range(len(ranges)):
+        files.setdefault(target(index), []).append(index)
+    done, crashed = collect_concurrently(files, run, max_workers=BATCH_WORKERS)
+    if crashed:
+        raise next(iter(crashed.values()))
+    entries = {
+        index: entry for group in done.values() for index, entry in group.items()
+    }
+    results = [entries[index] for index in range(len(ranges))]
+    failed = sum("error" in entry for entry in results)
     if failed:
         raise VideosFailed(f"{failed} of {len(ranges)} ranges failed", results)
     return results

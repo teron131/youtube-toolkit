@@ -1,6 +1,8 @@
 """FFmpeg subprocess helpers and their failures."""
 
+import io
 import subprocess
+import threading
 
 import numpy as np
 import pytest
@@ -79,19 +81,56 @@ def showinfo_log(*offsets: float) -> bytes:
     )
 
 
+def fake_ffmpeg(
+    monkeypatch,
+    output: bytes = b"",
+    log: bytes = b"",
+    *,
+    returncode: int = 0,
+    start_error: Exception | None = None,
+    hangs: bool = False,
+) -> list[list[str]]:
+    """Replace subprocess.Popen with an FFmpeg that writes output and log and exits with returncode, or with hangs keeps its log open until killed; returns the commands it ran."""
+    commands: list[list[str]] = []
+
+    class Log(io.BytesIO):
+        def __init__(self, killed: threading.Event) -> None:
+            super().__init__(log)
+            self.killed = killed
+
+        def read(self, size: int | None = -1) -> bytes:
+            if hangs:
+                self.killed.wait()
+            return super().read(size)
+
+    class Process:
+        def __init__(self, command, *, stdout, stderr) -> None:
+            if start_error is not None:
+                raise start_error
+            commands.append(command)
+            self.killed = threading.Event()
+            self.stdout = io.BytesIO(output)
+            self.stderr = Log(self.killed)
+            self.returncode = None
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_exc) -> None:
+            self.returncode = -9 if self.killed.is_set() else returncode
+
+        def kill(self) -> None:
+            self.killed.set()
+
+    monkeypatch.setattr(ffmpeg_utils.subprocess, "Popen", Process)
+    return commands
+
+
 def test_decode_keyframes_skips_other_frames_and_keeps_window_timestamps(
     monkeypatch, tmp_path
 ) -> None:
     pixels = np.zeros((2, 540, 960, 3), dtype=np.uint8)
-    calls = []
-
-    def run(command, *, capture_output, check, timeout):
-        calls.append(command)
-        return subprocess.CompletedProcess(
-            command, 0, pixels.tobytes(), showinfo_log(1.5, 6.5, 11.5)
-        )
-
-    monkeypatch.setattr(ffmpeg_utils.subprocess, "run", run)
+    calls = fake_ffmpeg(monkeypatch, pixels.tobytes(), showinfo_log(1.5, 6.5, 11.5))
     times, frames = ffmpeg_utils.decode_keyframes(
         tmp_path / "v.mp4", 60, 70, "/resolved/ffmpeg", width=960, height=540
     )
@@ -107,7 +146,7 @@ def test_decode_keyframes_skips_other_frames_and_keeps_window_timestamps(
     assert command[command.index("-t") + 1] == "10"
     assert command[command.index("-pix_fmt") + 1] == "rgb24"
     assert times == [61.5, 66.5]
-    assert frames.shape == pixels.shape
+    assert np.stack(frames).shape == pixels.shape
 
 
 def test_sample_frames_bound_decoding_to_the_window_and_take_kept_positions(
@@ -118,13 +157,7 @@ def test_sample_frames_bound_decoding_to_the_window_and_take_kept_positions(
         f"[Parsed_showinfo_2 @ 0x1] n:{n} pts:{n} pts_time:{offset} duration:1 iskey:{key} type:I\n".encode()
         for n, (offset, key) in enumerate([(0.0, 1), (0.25, 0), (10.02, 0)])
     )
-    calls = []
-
-    def run(command, *, capture_output, check, timeout):
-        calls.append(command)
-        return subprocess.CompletedProcess(command, 0, pixels.tobytes(), log)
-
-    monkeypatch.setattr(ffmpeg_utils.subprocess, "run", run)
+    calls = fake_ffmpeg(monkeypatch, pixels.tobytes(), log)
     times, keys, frames = ffmpeg_utils.sample_frames(
         tmp_path / "v.mp4",
         60,
@@ -143,20 +176,69 @@ def test_sample_frames_bound_decoding_to_the_window_and_take_kept_positions(
     )
     assert times == [60.0, 60.25]
     assert keys == [True, False]
-    assert frames.shape == (2, 180, 320, 3)
+    assert np.stack(frames).shape == (2, 180, 320, 3)
+
+
+def stacked_samples(count: int) -> bytes:
+    """Samples as sample_frame_pairs reads them: an 8x4 large frame of sevens over a 3x2 small one of nines padded to 8 wide."""
+    small = np.zeros((2, 8, 3), dtype=np.uint8)
+    small[:, :3] = 9
+    return (np.full((4, 8, 3), 7, dtype=np.uint8).tobytes() + small.tobytes()) * count
+
+
+def test_sample_frame_pairs_split_each_stacked_sample_within_the_window(
+    monkeypatch, tmp_path
+) -> None:
+    log = b"".join(
+        f"[Parsed_showinfo_1 @ 0x1] n:{n} pts:{n} pts_time:{offset} duration:1 iskey:{key} type:I\n".encode()
+        for n, (offset, key) in enumerate([(0.0, 1), (0.25, 0), (10.02, 0)])
+    )
+    calls = fake_ffmpeg(monkeypatch, stacked_samples(3), log)
+
+    samples = list(
+        ffmpeg_utils.sample_frame_pairs(
+            tmp_path / "v.mp4",
+            60,
+            70,
+            "ffmpeg",
+            interval=0.25,
+            small=(3, 2),
+            large=(8, 4),
+        )
+    )
+
+    (command,) = calls
+    graph = command[command.index("-vf") + 1]
+    assert graph.startswith("select=eq(key\\,1)+isnan(prev_selected_t)")
+    assert "showinfo,split[a][b]" in graph
+    assert graph.endswith("[l][s]vstack")
+    assert [(time, key) for time, key, _, _ in samples] == [
+        (60.0, True),
+        (60.25, False),
+    ]
+    for _, _, small, large in samples:
+        assert small.shape == (2, 3, 3)
+        assert (small == 9).all()
+        assert large.shape == (4, 8, 3)
+        assert (large == 7).all()
+
+
+def test_sample_frame_pairs_reject_timestamp_count_mismatch(
+    monkeypatch, tmp_path
+) -> None:
+    fake_ffmpeg(monkeypatch, stacked_samples(2), b"")
+    samples = ffmpeg_utils.sample_frame_pairs(
+        tmp_path / "v.mp4", 0, 10, "ffmpeg", interval=0.25, small=(3, 2), large=(8, 4)
+    )
+    with pytest.raises(ValueError, match="0 sample timestamps for 1 frames"):
+        list(samples)
 
 
 def test_decode_keyframes_rejects_timestamp_count_mismatch(
     monkeypatch, tmp_path
 ) -> None:
     pixels = np.zeros((2, 540, 960, 3), dtype=np.uint8)
-    monkeypatch.setattr(
-        ffmpeg_utils,
-        "run_ffmpeg",
-        lambda *_args, **_kwargs: subprocess.CompletedProcess(
-            [], 0, pixels.tobytes(), showinfo_log(1.5)
-        ),
-    )
+    fake_ffmpeg(monkeypatch, pixels.tobytes(), showinfo_log(1.5))
     with pytest.raises(ValueError, match="1 keyframe timestamps for 2 frames"):
         ffmpeg_utils.decode_keyframes(
             tmp_path / "v.mp4", 0, 10, "ffmpeg", width=960, height=540
@@ -164,11 +246,7 @@ def test_decode_keyframes_rejects_timestamp_count_mismatch(
 
 
 def test_decode_keyframes_rejects_truncated_rgb(monkeypatch, tmp_path) -> None:
-    monkeypatch.setattr(
-        ffmpeg_utils,
-        "run_ffmpeg",
-        lambda *_args, **_kwargs: subprocess.CompletedProcess([], 0, b"bad", b""),
-    )
+    fake_ffmpeg(monkeypatch, b"bad")
     with pytest.raises(ValueError, match="incomplete RGB"):
         ffmpeg_utils.decode_keyframes(
             tmp_path / "v.mp4", 0, 10, "ffmpeg", width=960, height=540
@@ -176,22 +254,27 @@ def test_decode_keyframes_rejects_truncated_rgb(monkeypatch, tmp_path) -> None:
 
 
 @pytest.mark.parametrize(
-    ("error", "message"),
+    ("ffmpeg", "message"),
     [
         (
-            subprocess.TimeoutExpired(["ffmpeg"], timeout=1),
-            "FFmpeg vision processing timed out",
+            {"hangs": True},
+            "FFmpeg frame decoding timed out",
         ),
-        (OSError("cannot execute"), "Could not start FFmpeg vision processing"),
+        (
+            {"start_error": OSError("cannot execute")},
+            "Could not start FFmpeg frame decoding",
+        ),
+        (
+            {"returncode": 1, "log": b"frame 1\nInvalid data found\n"},
+            "^frame 1\nInvalid data found$",
+        ),
     ],
 )
 def test_decode_keyframes_failures_become_user_facing_runtime_errors(
-    monkeypatch, tmp_path, error, message
+    monkeypatch, tmp_path, ffmpeg, message
 ) -> None:
-    def fail(*_args, **_kwargs):
-        raise error
-
-    monkeypatch.setattr(ffmpeg_utils.subprocess, "run", fail)
+    monkeypatch.setattr(ffmpeg_utils, "FFMPEG_TIMEOUT_SECONDS", 0.05)
+    fake_ffmpeg(monkeypatch, **ffmpeg)
     with pytest.raises(RuntimeError, match=message):
         ffmpeg_utils.decode_keyframes(
             tmp_path / "v.mp4", 0, 10, "ffmpeg", width=960, height=540

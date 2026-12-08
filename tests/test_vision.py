@@ -34,7 +34,7 @@ from youtube_toolkit.schemas import (
     VideoMetadata,
 )
 from youtube_toolkit.transcript import fetch_transcript
-from youtube_toolkit.vision import candidates as frame_selection, workflow
+from youtube_toolkit.vision import candidates as frame_selection, settling, workflow
 from youtube_toolkit.vision.decisions import DecisionUsage
 from youtube_toolkit.youtube.captions import CaptionTranscriptUnavailable
 from youtube_toolkit.youtube.client import YtDlpClient
@@ -631,12 +631,48 @@ def sampler(samples: list[tuple[float, bool, np.ndarray]], calls: list | None = 
     return sample
 
 
+def pair_sampler(samples: list[tuple[float, bool, np.ndarray]], calls: list | None):
+    """A stand-in for sample_frame_pairs over the same samples as sampler."""
+
+    def sample(_path, start, stop, _ffmpeg, *, interval, small, large):
+        if calls is not None:
+            calls.append((start, stop))
+        for time, key, image in samples:
+            if start <= time < stop:
+                yield (
+                    time,
+                    key,
+                    cv2.resize(image, small, interpolation=cv2.INTER_AREA),
+                    cv2.resize(image, large, interpolation=cv2.INTER_AREA),
+                )
+
+    return sample
+
+
+@pytest.fixture(params=["one decode", "two decodes"])
+def samples_from(request, monkeypatch):
+    """Serve samples through either way of settling candidates, which must pick the same frames."""
+
+    def serve(samples: list[tuple[float, bool, np.ndarray]], calls: list | None = None):
+        monkeypatch.setattr(
+            settling,
+            "_decodes_once",
+            lambda *_args: request.param == "one decode",
+        )
+        monkeypatch.setattr(settling, "sample_frames", sampler(samples, calls))
+        monkeypatch.setattr(
+            settling, "sample_frame_pairs", pair_sampler(samples, calls)
+        )
+
+    return serve
+
+
 def test_candidate_grid_reaches_video_end_and_respects_exclusions(
-    monkeypatch, tmp_path
+    tmp_path, samples_from
 ) -> None:
     calls = []
     samples = [(float(time), True, chart()) for time in np.arange(2.5, 125, 5)]
-    monkeypatch.setattr(frame_selection, "sample_frames", sampler(samples, calls))
+    samples_from(samples, calls)
     candidates = frame_selection.collect_candidates(
         tmp_path / "video.mp4",
         "ffmpeg",
@@ -810,7 +846,7 @@ def test_explicit_local_models_only_skips_configured_embedding_client(
     [(True, [105.0, 125.0, 145.0]), (False, [105.0, 115.0, 125.0, 135.0, 145.0])],
 )
 def test_distinct_candidates_drop_a_cross_fade_and_a_blank_frame(
-    monkeypatch, tmp_path, distinct, times
+    monkeypatch, tmp_path, samples_from, distinct, times
 ) -> None:
     """Times in the file count from where it starts in the video, and without distinct every keyframe stays."""
     before, after, later = chart(), chart((50, 40, 30, 20)), chart((10, 50, 10, 50))
@@ -819,16 +855,12 @@ def test_distinct_candidates_drop_a_cross_fade_and_a_blank_frame(
     keyframes = [5.0, 15.0, 25.0, 35.0, 45.0]
     images = [before, fade, after, blank, later]
     monkeypatch.setattr(
-        frame_selection,
+        settling,
         "decode_keyframes",
-        lambda *_args, **_size: (keyframes, np.stack(images)),
+        lambda *_args, **_size: (keyframes, list(images)),
     )
-    monkeypatch.setattr(
-        frame_selection,
-        "sample_frames",
-        sampler(
-            [(time, True, image) for time, image in zip(keyframes, images, strict=True)]
-        ),
+    samples_from(
+        [(time, True, image) for time, image in zip(keyframes, images, strict=True)]
     )
     directory = tmp_path / "candidates"
     candidates = frame_selection.collect_candidates(
@@ -846,7 +878,7 @@ def test_distinct_candidates_drop_a_cross_fade_and_a_blank_frame(
 
 
 def test_distinct_candidates_catch_each_stretch_where_it_settles(
-    monkeypatch, tmp_path
+    tmp_path, samples_from
 ) -> None:
     """A build is caught finished, a keyframe caught mid-wipe gives way to the still scene after it, and a near-copy with more drawn takes the earlier one's place."""
     finished, scene = chart(), chart((50, 40, 30, 20))
@@ -867,7 +899,7 @@ def test_distinct_candidates_catch_each_stretch_where_it_settles(
         (2.5, True, marked),
         (2.75, False, marked),
     ]
-    monkeypatch.setattr(frame_selection, "sample_frames", sampler(samples))
+    samples_from(samples)
     directory = tmp_path / "candidates"
     candidates = frame_selection.collect_candidates(
         tmp_path / "video.mp4",
@@ -881,6 +913,44 @@ def test_distinct_candidates_catch_each_stretch_where_it_settles(
     )
     assert [frame.timestamp_seconds for frame in candidates] == [101.25, 102.75]
     assert sorted(directory.iterdir()) == [frame.image_path for frame in candidates]
+
+
+def test_distinct_candidates_settle_stretches_across_window_edges(
+    tmp_path, samples_from
+) -> None:
+    """A stretch settles on its finished frame whether that comes after the window edge it crosses or before it."""
+    finished, scene, later = chart(), chart((50, 40, 30, 20)), chart((10, 50, 10, 50))
+    building = [chart((20,)), chart((20, 30)), chart((20, 30, 40))]
+    moving = [chart((60,)), chart((60, 60)), chart((60, 60, 60))]
+    samples = [
+        *((58 + index / 4, index == 0, image) for index, image in enumerate(building)),
+        *((58.75 + index / 4, False, finished) for index in range(9)),
+        (61.0, True, scene),
+        (61.25, False, scene),
+        (118.0, True, building[0]),
+        (118.25, False, building[1]),
+        *((118.5 + index / 4, False, later) for index in range(6)),
+        *((120 + index / 4, False, image) for index, image in enumerate(moving)),
+        (121.0, True, chart((30, 30))),
+        (121.25, False, chart((30, 30))),
+    ]
+    samples_from(samples)
+    candidates = frame_selection.collect_candidates(
+        tmp_path / "video.mp4",
+        "ffmpeg",
+        start=0,
+        duration=125,
+        frame_size=(frame_selection.CANDIDATE_WIDTH, frame_selection.CANDIDATE_HEIGHT),
+        directory=tmp_path / "candidates",
+        excluded_intervals=[],
+        distinct=True,
+    )
+    assert [frame.timestamp_seconds for frame in candidates] == [
+        60.75,
+        61.25,
+        119.75,
+        121.25,
+    ]
 
 
 @pytest.mark.parametrize("local_models_only", [False, True])

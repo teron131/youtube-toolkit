@@ -53,8 +53,8 @@ def test_collage_renderer_uses_six_540p_frames_per_progressive_jpeg(
     frames = [make_frame(float(index), value=index * 20) for index in range(7)]
     monkeypatch.setattr(
         ffmpeg_utils,
-        "run_ffmpeg",
-        lambda *_args: pytest.fail("renderer must not decode"),
+        "_decode",
+        lambda *_args, **_kwargs: pytest.fail("renderer must not decode"),
     )
     paths = collages.render_collages(
         frames,

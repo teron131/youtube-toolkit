@@ -17,12 +17,13 @@ import sys
 import tempfile
 import threading
 import time
-from typing import IO, override
+from typing import IO, TYPE_CHECKING, override
 import urllib.error
 from urllib.parse import urlsplit
 import urllib.request
 
-from filelock import FileLock, Timeout
+if TYPE_CHECKING:
+    from filelock import FileLock
 
 _RETRYABLE_HTTP_STATUS_CODES = frozenset({408, 425, 429, 500, 502, 503, 504})
 # A waiter polls every slot instead of blocking on one, which could stay asleep while another slot frees.
@@ -159,12 +160,17 @@ def collect_concurrently[JobKey, Job, Result](
     failures: dict[JobKey, Exception] = {}
     with ThreadPoolExecutor(max_workers=min(max_workers, len(jobs))) as executor:
         futures = {executor.submit(worker, job): key for key, job in jobs.items()}
-        for future in as_completed(futures):
-            key = futures[future]
-            try:
-                completed[key] = future.result()
-            except Exception as error:
-                failures[key] = error
+        try:
+            for future in as_completed(futures):
+                key = futures[future]
+                try:
+                    completed[key] = future.result()
+                except Exception as error:
+                    failures[key] = error
+        except KeyboardInterrupt:
+            # Leaving the pool would still run every queued job, so Ctrl-C cancels those first; running ones finish.
+            executor.shutdown(cancel_futures=True)
+            raise
     return completed, failures
 
 
@@ -174,6 +180,9 @@ def machine_slot(pool: str, *, slots: int) -> Generator[None]:
 
     Slots are OS file locks, which a killed process releases, so nothing goes stale. They live in the temporary directory because agent sandboxes that refuse writes elsewhere in the home folder allow it there; a sandbox that sets its own, such as Claude Code's, has a pool of its own.
     """
+    # Imported on first use, since loading filelock adds tens of milliseconds to every command's startup and help, doctor, and setup never take a slot.
+    from filelock import FileLock
+
     # Linux shares one temporary directory among users, so each uid gets its own pool, by number since a container user may have no name; Windows already gives each user a temporary directory.
     owner = f"-{os.getuid()}" if hasattr(os, "getuid") else ""
     directory = Path(tempfile.gettempdir()) / f"youtube-toolkit{owner}" / pool
@@ -197,6 +206,8 @@ def machine_slot(pool: str, *, slots: int) -> Generator[None]:
 
 
 def _acquire_any(pool: str, locks: list[FileLock]) -> FileLock:
+    from filelock import Timeout
+
     while True:
         for lock in locks:
             try:

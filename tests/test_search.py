@@ -975,7 +975,8 @@ def test_channel_date_filter_stops_hydrating_after_listing_passes_cutoff(
     results = search_videos(
         SearchRequest(
             queries=(),
-            limit=2,
+            # More than pass the cutoff, so the cutoff rather than the limit ends the lookups.
+            limit=12,
             channels=(ChannelTarget.from_ref("@OpenAI"),),
             uploaded_after="2026-07-10",
         )
@@ -983,7 +984,47 @@ def test_channel_date_filter_stops_hydrating_after_listing_passes_cutoff(
 
     batch_size = search_workflow.MAX_CONCURRENT_METADATA_FETCHES
     assert sorted(metadata_calls) == video_ids[: 2 * batch_size]
-    assert [result["video_id"] for result in results] == video_ids[:2]
+    assert [result["video_id"] for result in results] == video_ids[:11]
+
+
+def test_channel_search_stops_hydrating_once_the_limit_passes(monkeypatch) -> None:
+    video_ids = [f"video{index:06d}" for index in range(20)]
+
+    def fake_fetch_channel_videos(channel_ref: str, *, options) -> dict:
+        return {
+            "channel_id": "UC1234567890123456789012",
+            "channel_handle": channel_ref,
+            "entries": [
+                {"id": video_id, "title": f"Talk {index}", "duration": 600}
+                for index, video_id in enumerate(video_ids)
+            ],
+        }
+
+    metadata_calls: list[str] = []
+
+    class FakeYtDlpClient:
+        def metadata(self, video_id: str, *, streams: bool) -> dict:
+            metadata_calls.append(video_id)
+            day = 20 - video_ids.index(video_id)
+            return {"id": video_id, "upload_date": f"202607{day:02d}", "duration": 600}
+
+    monkeypatch.setattr(
+        search_discovery, "fetch_channel_videos", fake_fetch_channel_videos
+    )
+    monkeypatch.setattr(search_workflow, "YtDlpClient", FakeYtDlpClient)
+
+    results = search_videos(
+        SearchRequest(
+            queries=(),
+            limit=2,
+            channels=(ChannelTarget.from_ref("@OpenAI"),),
+            uploaded_before="2026-07-15",
+        )
+    )
+
+    batch_size = search_workflow.MAX_CONCURRENT_METADATA_FETCHES
+    assert sorted(metadata_calls) == video_ids[:batch_size]
+    assert [result["video_id"] for result in results] == video_ids[5:7]
 
 
 def test_native_channel_query_filters_video_titles(monkeypatch) -> None:

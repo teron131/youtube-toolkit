@@ -20,7 +20,7 @@ from ..stt import (
     local_stt_installed,
 )
 
-VISION_MODULES = ("numpy", "PIL", "cv2", "typesafe_sdk", "yake")
+VISION_MODULES = ("numpy", "PIL", "cv2", "psutil", "typesafe_sdk", "yake")
 
 
 def run_doctor(args: argparse.Namespace) -> str:

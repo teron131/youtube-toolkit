@@ -1094,17 +1094,29 @@ def test_a_batch_downloads_each_listed_range_looking_each_video_up_once(
         (90.0, 100.0),
         (None, None),
     ]
-    assert [saved.name for _, saved, _ in downloads] == [
-        "a.mp4",
-        "Ray_tracing_Example_Channel_720p_00h01m30.000s_00h01m40.000s_JpSHyEIZ_bo.mp4",
-        "b.mp4",
-    ]
-    assert [options["section"] for _, _, options in downloads] == [
-        (60.0, 75.5),
-        (90.0, 100.0),
-        None,
-    ]
+    assert {saved.name: options["section"] for _, saved, options in downloads} == {
+        "a.mp4": (60.0, 75.5),
+        "Ray_tracing_Example_Channel_720p_00h01m30.000s_00h01m40.000s_JpSHyEIZ_bo.mp4": (
+            90.0,
+            100.0,
+        ),
+        "b.mp4": None,
+    }
     assert sorted(looked_up) == ["JpSHyEIZ_bo", "dQw4w9WgXcQ"]
+
+
+def test_batch_rows_saving_to_one_file_take_turns_in_row_order(
+    capsys, tmp_path, downloads
+) -> None:
+    (tmp_path / "clips.csv").write_text(
+        "video\nJpSHyEIZ_bo\nhttps://youtu.be/JpSHyEIZ_bo\n", encoding="utf-8"
+    )
+
+    assert main(["video", "--download", "--batch", "clips.csv"]) == 0
+
+    results = json.loads(capsys.readouterr().out)
+    assert [result["download"]["reused"] for result in results] == [False, True]
+    assert len(downloads) == 1
 
 
 @pytest.mark.parametrize(

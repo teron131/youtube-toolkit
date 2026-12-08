@@ -72,6 +72,12 @@ def collect_candidates(resolved: ResolvedRequest) -> list[dict[str, Any]]:
             else None
         )
         return hydrate_candidates(entries, resolved, fields=fields, wanted=wanted)
+    # Each listing is newest first, which recency keeps and relevance leaves as it is, so a channel's first `limit` candidates to pass are the most it can add to the results.
+    wanted = (
+        resolved.limit
+        if request.mode == "native" and resolved.sort != "popularity"
+        else None
+    )
     candidates: list[dict[str, Any]] = []
     for listing in channel_listings(
         request,
@@ -80,7 +86,9 @@ def collect_candidates(resolved: ResolvedRequest) -> list[dict[str, Any]]:
         else resolved.limit,
     ):
         candidates.extend(
-            hydrate_candidates(listing, resolved, fields=fields, newest_first=True)
+            hydrate_candidates(
+                listing, resolved, fields=fields, newest_first=True, wanted=wanted
+            )
         )
     return candidates
 

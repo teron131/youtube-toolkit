@@ -24,7 +24,7 @@ from ..decisions import (
     image_asset,
 )
 from ..execution import step
-from .candidates import builds_on, drawing
+from .pixels import builds_on, edges, small_gray
 from .text import SOUND_ANNOTATION
 
 if TYPE_CHECKING:
@@ -273,7 +273,10 @@ def join_neighbours(
 
     Each item keeps its most drawn frame, since the model scores every stage of a build alike, so a half-drawn one would otherwise often stand for it.
     """
-    drawings = {index: drawing(frames[index]) for index in passing}
+    # Their mean is each frame's ink, the share of it that is drawn.
+    drawings = {
+        index: edges(small_gray(frames[index].load().image)) for index in passing
+    }
     neighbours = [(index - 1, index) for index in passing if index - 1 in passing]
     builds = {
         (first, second)
