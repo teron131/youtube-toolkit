@@ -1213,3 +1213,34 @@ def test_keep_work_files_leaves_video_and_candidates_in_a_work_folder(
     assert len(list((media / "candidates").glob("*.jpg"))) == 2
     assert workflow.sample_vision(VIDEO_ID, keep_work_files=True)["reused"] is False
     assert workflow.sample_vision(VIDEO_ID)["reused"] is True
+
+
+def test_reused_picks_skip_collage_rendering_when_layout_pages_exist(
+    monkeypatch, semantic_video
+) -> None:
+    class Embedder:
+        model = "gemini-embedding-2"
+
+        def __init__(self, _key):
+            pass
+
+        def embed(self, images, texts):
+            return EmbeddingResult(
+                np.eye(2)[: len(images)],
+                np.tile([1.0, 0.0], (len(texts), 1)),
+                EmbeddingUsage(0, 0, 0),
+            )
+
+    monkeypatch.setattr(workflow, "GeminiEmbeddingClient", Embedder)
+    first = workflow.sample_vision(VIDEO_ID)
+    monkeypatch.setattr(
+        workflow,
+        "render_collages",
+        lambda *_args, **_kwargs: pytest.fail(
+            "existing layout pages should be reused without re-rendering"
+        ),
+    )
+    second = workflow.sample_vision(VIDEO_ID)
+
+    assert second["reused"] is True
+    assert second["collages"] == first["collages"]

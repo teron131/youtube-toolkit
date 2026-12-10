@@ -17,6 +17,7 @@ from .client import (
     YtDlpClient,
     lookup_warning,
     media_streams,
+    metadata_has_streams,
 )
 from .comments import DEFAULT_COMMENT_LIMIT, MAX_COMMENT_LIMIT, search_comments
 from .pieces import PieceStream, UnreadableStream
@@ -38,5 +39,6 @@ __all__ = [
     "fetch_channel_videos",
     "lookup_warning",
     "media_streams",
+    "metadata_has_streams",
     "search_comments",
 ]

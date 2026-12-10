@@ -273,11 +273,17 @@ def join_neighbours(
 
     Each item keeps its most drawn frame, since the model scores every stage of a build alike, so a half-drawn one would otherwise often stand for it.
     """
-    # Their mean is each frame's ink, the share of it that is drawn.
-    drawings = {
-        index: edges(small_gray(frames[index].load().image)) for index in passing
-    }
     neighbours = [(index - 1, index) for index in passing if index - 1 in passing]
+    # Only frames in a neighbour pair compare edges or compete inside an item; a drawing's mean is the frame's ink, the share of it that is drawn.
+    paired = sorted({index for pair in neighbours for index in pair})
+    with ThreadPoolExecutor(ASSET_WORKERS) as executor:
+        drawings = dict(
+            zip(
+                paired,
+                executor.map(_drawing, [frames[index] for index in paired]),
+                strict=True,
+            )
+        )
     builds = {
         (first, second)
         for first, second in neighbours
@@ -303,7 +309,12 @@ def join_neighbours(
         else:
             items.append([index])
     return Items(
-        [max(item, key=lambda index: drawings[index].mean()) for item in items],
+        [
+            item[0]
+            if len(item) == 1
+            else max(item, key=lambda index: drawings[index].mean())
+            for item in items
+        ],
         [ties.get((before[-1], after[0])) for before, after in pairwise(items)],
     )
 
@@ -379,6 +390,10 @@ def rank_items(
     return [items.frames[item] for item in order]
 
 
+def _drawing(frame: StoredFrame) -> np.ndarray:
+    return edges(small_gray(frame.load().image))
+
+
 def _asset(path: Path) -> dict[str, str]:
     with Image.open(path) as image:
         small = image.convert("RGB")
@@ -401,7 +416,8 @@ def _lookalikes(
     """Pairs of positions in paths, lower first, joining each to its LOOKALIKES most similar in colour that compared does not hold."""
     if not paths:
         return []
-    shares = np.sqrt(np.stack([_colours(path) for path in paths]))
+    with ThreadPoolExecutor(ASSET_WORKERS) as executor:
+        shares = np.sqrt(np.stack(list(executor.map(_colours, paths))))
     # Bhattacharyya overlap of the colour histograms, 1 for identical colours.
     similarity = shares @ shares.T
     pairs: set[tuple[int, int]] = set()

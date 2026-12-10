@@ -177,22 +177,32 @@ def sample_vision(
     saved = None if fresh or keep_work_files else _saved_picks(destination, height)
     if saved is not None:
         try:
-            frames = [
-                StoredFrame(
-                    frame["timestamp_seconds"],
-                    Path(frame["image_path"]),
-                    VisualScores(**frame["visual_scores"]),
-                ).load()
-                for frame in saved["frames"]
+            # Picking afresh replaces every layout, so pages already drawn for this one show these picks.
+            pages = [
+                layout / f"page{page}.jpg"
+                for page in range(
+                    1, math.ceil(len(saved["frames"]) / (rows * columns)) + 1
+                )
             ]
-            collage_paths = render_collages(
-                frames,
-                layout,
-                rows=rows,
-                columns=columns,
-                frame_size=(width, height),
-                timestamp_annotation=timestamp_annotation,
-            )
+            if all(path.is_file() for path in pages):
+                collage_paths = pages
+            else:
+                frames = [
+                    StoredFrame(
+                        frame["timestamp_seconds"],
+                        Path(frame["image_path"]),
+                        VisualScores(**frame["visual_scores"]),
+                    )
+                    for frame in saved["frames"]
+                ]
+                collage_paths = render_collages(
+                    frames,
+                    layout,
+                    rows=rows,
+                    columns=columns,
+                    frame_size=(width, height),
+                    timestamp_annotation=timestamp_annotation,
+                )
         except OSError as error:
             raise RuntimeError(
                 f"Vision artifact filesystem error under {destination}: {error}"

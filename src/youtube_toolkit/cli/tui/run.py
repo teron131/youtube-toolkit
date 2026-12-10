@@ -47,10 +47,12 @@ class RunScreen(Screen[str | None]):
 
     def compose(self) -> ComposeResult:
         yield Static(
-            shlex.join(["youtube", self.command, *self.arguments]), id="heading"
+            shlex.join(["youtube", self.command, *self.arguments]),
+            id="heading",
+            markup=False,
         )
         yield RichLog(id="log", wrap=True, auto_scroll=True)
-        yield Static(id="status")
+        yield Static(id="status", markup=False)
         yield Footer()
 
     def on_mount(self) -> None:

@@ -55,3 +55,30 @@ def test_image_client_embeds_frames_in_batches_as_documents(
     assert result.images.shape == (len(paths), 2)
     assert result.texts.shape == (0, 2)
     assert (result.usage.image_tokens, result.usage.text_tokens) == (None, None)
+
+
+def test_image_client_deduplicates_repeated_texts_while_preserving_order(
+    monkeypatch,
+) -> None:
+    class DistinctEncoder(Encoder):
+        def encode_query(self, text, normalize_embeddings):
+            assert normalize_embeddings
+            self.calls.append(("query", list(text)))
+            return np.array(
+                [[float(index), float(index + 1)] for index in range(len(text))],
+                dtype=np.float32,
+            )
+
+    encoder = DistinctEncoder()
+    monkeypatch.setattr(local, "_load", lambda _model: encoder)
+
+    result = local.LocalImageEmbeddingClient().embed([], ["a", "b", "a", "c", "b"])
+
+    assert encoder.calls == [("query", ["a", "b", "c"])]
+    assert np.array_equal(
+        result.texts,
+        np.array(
+            [[0.0, 1.0], [1.0, 2.0], [0.0, 1.0], [2.0, 3.0], [1.0, 2.0]],
+            dtype=np.float32,
+        ),
+    )

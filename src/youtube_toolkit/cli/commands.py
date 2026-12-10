@@ -185,8 +185,11 @@ def video(args: argparse.Namespace) -> dict[str, Any] | list[dict[str, Any]]:
                 "--refine, --translate, and --summary need LLM_API_KEY; save one with `youtube setup --llm`"
             )
     client = YtDlpClient()
-    # Only downloads and vision start from this lookup's stream addresses; speech-to-text looks the video up again for its own.
-    look_up = partial(client.metadata, streams=bool(args.vision or args.download))
+    # Downloads, vision, and speech-to-text reuse this lookup's stream addresses, so it solves the player challenge when one of them is sure to run; forced speech-to-text is sure only when fresh, since a saved transcript otherwise skips it.
+    look_up = partial(
+        client.metadata,
+        streams=bool(args.vision or args.download or (args.stt and args.fresh)),
+    )
     if len(video_ids) == 1:
         if _needs_lookup(args):
             step("looking up %s", video_ids[0])

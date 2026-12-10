@@ -5,22 +5,27 @@ A page is deliberately not fitted to vision models' image limits: the frame reso
 
 from __future__ import annotations
 
+from collections.abc import Sequence
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from uuid import uuid4
 
 import numpy as np
 from PIL import Image, ImageDraw, ImageFont
 
-from .candidates import DecodedFrame
+from .candidates import DecodedFrame, StoredFrame
 
 TIMESTAMP_FOOTER_HEIGHT = 24
 COLLAGE_PADDING = 6
 JPEG_QUALITY = 80
 JPEG_SUBSAMPLING = "4:2:2"
 TIMESTAMP_FONT = ImageFont.load_default(size=16)
+# Pillow releases the GIL while resizing and JPEG-encoding, so multi-page collages scale across a few threads.
+COLLAGE_WORKERS = 4
 
 
 def render_collages(
-    frames: list[DecodedFrame],
+    frames: Sequence[DecodedFrame | StoredFrame],
     directory: Path,
     *,
     rows: int,
@@ -28,17 +33,19 @@ def render_collages(
     frame_size: tuple[int, int],
     timestamp_annotation: bool,
 ) -> list[Path]:
+    """Stored frames are read as their page is drawn, so a run of picks never sits in memory whole."""
     width, height = frame_size
     tile_height = height + (TIMESTAMP_FOOTER_HEIGHT if timestamp_annotation else 0)
     collage_width = columns * width + COLLAGE_PADDING * (columns + 1)
     collage_height = rows * tile_height + COLLAGE_PADDING * (rows + 1)
     frames_per_page = rows * columns
     directory.mkdir(parents=True, exist_ok=True)
-    output_paths: list[Path] = []
-    for page, offset in enumerate(range(0, len(frames), frames_per_page), start=1):
+    offsets = range(0, len(frames), frames_per_page)
+
+    def render_page(page: int, offset: int) -> Path:
         collage = Image.new("RGB", (collage_width, collage_height), (10, 12, 15))
         for index, selected in enumerate(frames[offset : offset + frames_per_page]):
-            tile = Image.fromarray(selected.image)
+            tile = _tile_image(selected)
             if tile.size != frame_size:
                 tile = tile.resize(frame_size, Image.Resampling.LANCZOS)
             row, column = divmod(index, columns)
@@ -52,16 +59,28 @@ def render_collages(
                 )
 
         output_path = directory / f"page{page}.jpg"
+        # Saved pages are reused as they are, so each is written under a unique name and renamed, leaving no partial page under its final name.
+        partial = output_path.with_name(f"{output_path.name}.{uuid4().hex}.part")
         collage.save(
-            output_path,
+            partial,
             "JPEG",
             quality=JPEG_QUALITY,
             subsampling=JPEG_SUBSAMPLING,
             optimize=True,
             progressive=True,
         )
-        output_paths.append(output_path)
-    return output_paths
+        partial.replace(output_path)
+        return output_path
+
+    with ThreadPoolExecutor(COLLAGE_WORKERS) as executor:
+        return list(executor.map(render_page, range(1, len(offsets) + 1), offsets))
+
+
+def _tile_image(frame: DecodedFrame | StoredFrame) -> Image.Image:
+    if isinstance(frame, StoredFrame):
+        with Image.open(frame.image_path) as image:
+            return image.convert("RGB")
+    return Image.fromarray(frame.image)
 
 
 def add_timestamp_footer(

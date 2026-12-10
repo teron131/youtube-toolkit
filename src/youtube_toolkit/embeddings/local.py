@@ -85,13 +85,16 @@ class LocalImageEmbeddingClient:
             image_batches.append(
                 self._encoder.encode_document(images, normalize_embeddings=True)
             )
+        # As in the Gemini client, a text that recurs, such as a keyword in several paragraphs, is encoded once and its row repeated.
+        unique: dict[str, int] = {}
+        text_rows = [unique.setdefault(text, len(unique)) for text in texts]
         return EmbeddingResult(
             np.concatenate(image_batches).astype(np.float32)
             if image_batches
             else empty,
-            self._encoder.encode_query(texts, normalize_embeddings=True).astype(
+            self._encoder.encode_query(list(unique), normalize_embeddings=True).astype(
                 np.float32
-            )
+            )[text_rows]
             if texts
             else empty,
             EmbeddingUsage(None, None, None),

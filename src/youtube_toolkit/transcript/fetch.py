@@ -31,6 +31,7 @@ from ..youtube import (
     CaptionTranscriptUnavailable,
     YtDlpClient,
     fetch_caption_transcript,
+    metadata_has_streams,
 )
 from .names import metadata_names
 
@@ -142,9 +143,12 @@ def _fetch_stt_transcript(
 ) -> TranscriptDocument:
     metadata = VideoMetadata.from_yt_dlp(metadata_payload)
     with temporary_directory("audio-") as directory:
-        # The metadata a transcript starts from may lack stream addresses, so the sound comes from a lookup that solves the player challenge.
+        # Metadata looked up without the player challenge lacks stream addresses, so the sound then comes from a lookup that solves it.
         audio_path = client.download_transcription_audio(
-            client.metadata(metadata.video_id, streams=True), directory
+            metadata_payload
+            if metadata_has_streams(metadata_payload)
+            else client.metadata(metadata.video_id, streams=True),
+            directory,
         )
         transcription = transcribe(audio_path, metadata_names(metadata))
     return TranscriptDocument(

@@ -14,6 +14,7 @@ from textual import on, work
 from textual.app import ComposeResult
 from textual.binding import Binding, BindingType
 from textual.containers import Horizontal, Vertical, VerticalScroll
+from textual.content import Content
 from textual.message import Message
 from textual.screen import Screen
 from textual.widget import Widget
@@ -211,9 +212,9 @@ class OutputView(Horizontal):
         try:
             copy()
         except (OSError, desktop.ClipboardError) as error:
-            self.notify(f"Could not copy: {error}", severity="error")
+            self.notify(f"Could not copy: {error}", severity="error", markup=False)
             return
-        self.notify(f"Copied {copied}")
+        self.notify(f"Copied {copied}", markup=False)
 
     @work(exclusive=True)
     async def _preview(self) -> None:
@@ -224,11 +225,11 @@ class OutputView(Horizontal):
         await body.remove_children()
         match self.current:
             case VideoEntry(label=label, url=url):
-                link.label = url
+                link.label = Content(url)
                 facts.update("")
                 await body.mount(Static(label, markup=False))
             case FileEntry(folder=folder, facts=details) as entry:
-                link.label = f"{folder.relative_to(Path.cwd(), walk_up=True)}/"
+                link.label = Content(f"{folder.relative_to(Path.cwd(), walk_up=True)}/")
                 facts.update(details)
                 await body.mount(_preview_widget(entry))
         body.scroll_home(animate=False)
@@ -245,7 +246,7 @@ class FileScreen(Screen[None]):
         self.body = body
 
     def compose(self) -> ComposeResult:
-        yield Static(str(self.path), id="heading")
+        yield Static(str(self.path), id="heading", markup=False)
         yield self.body
         yield Footer()
 
@@ -292,7 +293,7 @@ def clock(seconds: float) -> str:
 def _preview_widget(entry: FileEntry) -> Widget:
     path = entry.path
     if not path.exists():
-        return Static(f"{path.name} is no longer there.")
+        return Static(f"{path.name} is no longer there.", markup=False)
     if isinstance(entry, JsonEntry):
         return _page_widget(entry)
     if path.suffix in desktop.TEXT_SUFFIXES:

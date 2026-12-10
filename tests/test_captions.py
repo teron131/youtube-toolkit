@@ -21,6 +21,7 @@ from youtube_toolkit.youtube.captions import (
     remove_sponsorblock_segments,
     select_caption_track,
 )
+from youtube_toolkit.youtube.client import YtDlpClient
 
 
 def test_remove_sponsorblock_segments_drops_overlapping_segments() -> None:
@@ -739,3 +740,50 @@ def save_audio(directory: Path, downloads: list[Path]) -> Path:
     audio_path.write_bytes(b"audio")
     downloads.append(audio_path)
     return audio_path
+
+
+def test_supplied_stream_metadata_from_yt_dlp_client_is_reused_by_stt(
+    monkeypatch, tmp_path
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("XAI_API_KEY", "test-key")
+    monkeypatch.setattr(
+        "youtube_toolkit.transcript.fetch.transcribe_in_cloud",
+        lambda _path, _vocabulary: SpeechTranscription(
+            text="spoken text", segments=[], model="cloud-model", language="en"
+        ),
+    )
+    client = YtDlpClient()
+    monkeypatch.setattr(
+        client,
+        "_json",
+        lambda *_args, **_kwargs: {
+            "id": "JpSHyEIZ_bo",
+            "title": "Example",
+            "automatic_captions": {},
+            "subtitles": {},
+        },
+    )
+    payload = client.metadata("JpSHyEIZ_bo", streams=True)
+    monkeypatch.setattr(
+        client,
+        "metadata",
+        lambda *_args, **_kwargs: pytest.fail(
+            "STT should reuse supplied stream-bearing metadata"
+        ),
+    )
+    monkeypatch.setattr(
+        client,
+        "download_transcription_audio",
+        lambda metadata, directory: (
+            save_audio(directory, [])
+            if metadata is payload
+            else pytest.fail("unexpected metadata payload")
+        ),
+    )
+
+    document = fetch_transcript(
+        "JpSHyEIZ_bo", stt="always", client=client, metadata=payload, fresh=True
+    ).value
+
+    assert document.text == "spoken text"

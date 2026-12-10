@@ -16,9 +16,13 @@ main() {
     eval "$("$SILICON_BREW" shellenv)"
     grep -qs "brew shellenv" "$HOME/.zprofile" || echo "eval \"\$($SILICON_BREW shellenv)\"" >>"$HOME/.zprofile"
   fi
+  set --
   for formula in uv ffmpeg deno; do
-    command -v "$formula" >/dev/null 2>&1 || brew install "$formula" </dev/null
+    command -v "$formula" >/dev/null 2>&1 || set -- "$@" "$formula"
   done
+  if [ "$#" -gt 0 ]; then
+    brew install "$@" </dev/null
+  fi
   uv tool install --force --reinstall "$PACKAGE" </dev/null
   uv tool update-shell </dev/null
   "$(uv tool dir --bin)/youtube" doctor

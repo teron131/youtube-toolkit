@@ -6,6 +6,7 @@ NumPy loads only when decoding is requested, keeping imports usable without the 
 from __future__ import annotations
 
 from bisect import bisect_left
+from collections import deque
 from collections.abc import Iterator, Sequence
 from concurrent.futures import ThreadPoolExecutor, wait
 import json
@@ -22,6 +23,8 @@ if TYPE_CHECKING:
 
 # Decoding a two-hour video's keyframes or audio track takes well under a minute, so ten minutes means FFmpeg is stuck.
 FFMPEG_TIMEOUT_SECONDS = 10 * 60
+# FFmpeg reports a failure in its final lines, so a failure message quotes this many.
+FAILURE_LINES = 5
 FFMPEG_THREADS = min(4, os.process_cpu_count() or 1)
 # Every decode of more than one frame runs with these.
 BULK_DECODE_OPTIONS = (
@@ -201,15 +204,19 @@ def sample_frame_pairs(
     )
     large_bytes = width * height * 3
     small_bytes = width * small_height * 3
-    log: list[bytes] = []
+    tail: deque[bytes] = deque(maxlen=FAILURE_LINES)
+    found = 0
     shown: Queue[tuple[float, bool] | None] = Queue()
     timed_out = threading.Event()
 
     def read_log(stream: IO[bytes]) -> None:
+        nonlocal found
         # FFmpeg logs each sample's line before writing its pixels, so a sample's line is always on its way when its frame is read.
         for line in stream:
-            log.append(line)
+            if line.strip():
+                tail.append(line)
             if sample := SHOWINFO_KEYED_PTS_TIME.search(line):
+                found += 1
                 shown.put((float(sample[1]), sample[2] == b"1"))
         shown.put(None)
 
@@ -260,12 +267,11 @@ def sample_frame_pairs(
     if timed_out.is_set():
         raise _timed_out()
     if finished and process.returncode:
-        raise _failure(b"".join(log))
+        raise _failure(b"".join(tail))
     if leftover:
         raise ValueError(
             f"FFmpeg returned incomplete RGB frames ({read * (large_bytes + small_bytes) + leftover} bytes)"
         )
-    found = len(SHOWINFO_KEYED_PTS_TIME.findall(b"".join(log)))
     if found != read:
         raise ValueError(f"FFmpeg reported {found} sample timestamps for {read} frames")
 
@@ -472,9 +478,11 @@ def _start(
 
 
 def _failure(log: bytes) -> RuntimeError:
-    # Info-level keyframe runs log every frame, and FFmpeg reports the failure in the final lines.
+    # Info-level keyframe runs log every frame, so only the final lines go into the message.
     lines = log.decode(errors="replace").strip().splitlines()
-    return RuntimeError("\n".join(lines[-5:]) or "FFmpeg frame decoding failed")
+    return RuntimeError(
+        "\n".join(lines[-FAILURE_LINES:]) or "FFmpeg frame decoding failed"
+    )
 
 
 def _timed_out() -> RuntimeError:

@@ -176,7 +176,7 @@ class CommandsScreen(Screen[None]):
         problem = self._problem(form.command, arguments)
         if problem is not None:
             self.app.bell()
-            self.notify(problem, severity="warning")
+            self.notify(problem, severity="warning", markup=False)
         elif form.command in TERMINAL_COMMANDS:
             with self.app.suspend():
                 subprocess.run([*YOUTUBE, form.command, *arguments], check=False)  # noqa: S603 - this interpreter running the toolkit.
@@ -226,7 +226,9 @@ class CommandsScreen(Screen[None]):
             count = len(library.videos)
             root = artifact_root()
             self.query_one("#preview", Static).update(
-                f"{count} {'video' if count == 1 else 'videos'} saved in {root.parent.name}/{root.name}"
+                Text(
+                    f"{count} {'video' if count == 1 else 'videos'} saved in {root.parent.name}/{root.name}"
+                )
             )
             self.query_one("#help", Static).update(
                 "What earlier runs in this folder saved, to read and copy again without fetching."

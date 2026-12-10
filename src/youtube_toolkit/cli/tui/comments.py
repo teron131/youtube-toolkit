@@ -32,7 +32,7 @@ class CommentList(OptionList):
         try:
             desktop.copy_text(self.comments[event.option_index - 1].text)
         except desktop.ClipboardError as error:
-            self.notify(f"Could not copy: {error}", severity="error")
+            self.notify(f"Could not copy: {error}", severity="error", markup=False)
             return
         self.notify("Copied the comment")
 

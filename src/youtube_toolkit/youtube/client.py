@@ -100,6 +100,15 @@ def media_streams(height: int | None) -> list[str]:
     return ["audio"] if height is None else ["video", "audio"]
 
 
+class _StreamMetadata(dict[str, Any]):
+    """A metadata reply whose lookup solved YouTube's player challenge."""
+
+
+def metadata_has_streams(metadata: dict[str, Any]) -> bool:
+    """Whether `metadata` is a `YtDlpClient.metadata` reply with stream addresses; a copy of one is a plain dict and reads False, which costs only another lookup."""
+    return isinstance(metadata, _StreamMetadata)
+
+
 class YtDlpClient:
     """Once YouTube blocks one lookup, the client's others raise BlockedByYouTube without asking again."""
 
@@ -112,7 +121,7 @@ class YtDlpClient:
         Without `streams`, yt-dlp skips YouTube's player challenge and the Deno process that solves it, so formats that need the challenge are missing, possibly all of them, and the response is unfit for downloads; titles, dates, counts, chapters, and captions are unaffected.
         """
         video_id = require_video_id(video_ref)
-        return self._json(
+        result = self._json(
             [
                 *YTDLP_COMMAND,
                 "-J",
@@ -135,6 +144,7 @@ class YtDlpClient:
             error_message="yt-dlp metadata request failed",
             prepare=partial(_prepare_metadata, video_id),
         )
+        return _StreamMetadata(result) if streams else result
 
     def comments(self, video_ref: VideoRef, *, limit: int) -> dict[str, Any]:
         """The extractor arguments fetch up to `limit` Top-sorted comments and no replies, and skip the player challenge, since nothing reads the formats, so a video left with none still yields its comments.
