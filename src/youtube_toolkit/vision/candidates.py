@@ -1,4 +1,4 @@
-"""Collect a video's candidate frames on disk, each a keyframe or the frame where the stretch after one settles, leaving out near-blank frames, near-duplicates, and cross-fades, and select frames from them, either in a ranked order or spread over equal time slots."""
+"""Collect a video's candidate frames on disk, each a keyframe or a sample that no look-alike neighbour outshines, leaving out near-blank frames, near-duplicates, and cross-fades, and select frames from them, either in a ranked order or spread over equal time slots."""
 
 from __future__ import annotations
 
@@ -20,7 +20,7 @@ from .pixels import (
     small_gray,
     thumbnail,
 )
-from .settling import window_frames
+from .sampling import window_frames
 
 # Picking was tuned on candidates of this size.
 CANDIDATE_WIDTH = 960
@@ -28,9 +28,9 @@ CANDIDATE_HEIGHT = 540
 SLOT_SECONDS = 12
 REPEAT_SIMILARITY = 0.95
 MIN_CONTRAST = 3.0
-DUPLICATE_LOOKBACK_SECONDS = 10
-# Stricter than REPEAT_SIMILARITY because a candidate dropped here never reaches selection, which drops the remaining duplicates itself.
-CANDIDATE_DUPLICATE_SIMILARITY = 0.98
+DUPLICATE_LOOKBACK_SECONDS = 30
+# A near-copy this close in time is the same page or view further along, and every candidate costs decision requests; lower lets a cross-fade, which carries the drawing of the frames either side, take their place.
+CANDIDATE_DUPLICATE_SIMILARITY = 0.95
 
 
 @dataclass(frozen=True, slots=True)
@@ -78,9 +78,9 @@ def collect_candidates(
     excluded_intervals: list[tuple[float, float]],
     distinct: bool,
 ) -> list[StoredFrame]:
-    """Write a frame for each keyframe of video_path, which holds `duration` seconds of the video from `start`, to directory as JPEGs timed in the video, skipping excluded intervals.
+    """Write candidate frames of video_path, which holds `duration` seconds of the video from `start`, to directory as JPEGs timed in the video, skipping excluded intervals.
 
-    distinct takes the frame where the stretch after each keyframe settles rather than the keyframe that opens it, which catches an animation, drawing, or page as it finishes instead of as it starts, and skips near-blank frames and cross-fades and, of near-duplicates within DUPLICATE_LOOKBACK_SECONDS, keeps the one with more drawn; it decodes every frame to find them.
+    distinct takes samples through the video, each giving way to a neighbour that shows the same view with more drawn, which catches an animation, drawing, or page as it finishes and a moving shot where it is sharp, and skips near-blank frames and cross-fades and, of near-duplicates within DUPLICATE_LOOKBACK_SECONDS, keeps the one with more drawn; it decodes every frame to find them.
     Otherwise every keyframe is kept as it is, decoded alone.
     """
     step("reading the video's frames" if distinct else "reading the video's keyframes")
@@ -88,7 +88,7 @@ def collect_candidates(
     candidates: list[tuple[StoredFrame, np.ndarray]] = []
     recent: list[_Recent] = []
     for offsets, images in window_frames(
-        video_path, ffmpeg_path, duration, frame_size, settled=distinct
+        video_path, ffmpeg_path, duration, frame_size, sampled=distinct
     ):
         previous = None
         for offset, image in zip(offsets, images, strict=True):
@@ -120,7 +120,7 @@ def collect_candidates(
             ):
                 if ink <= copy.ink:
                     continue
-                # A settled near-copy with more drawn is the same view further along, so it takes the earlier one's place.
+                # A near-copy with more drawn is the same view further along, so it takes the earlier one's place.
                 copy.frame.image_path.unlink()
                 candidates = [
                     entry for entry in candidates if entry[0] is not copy.frame

@@ -360,7 +360,7 @@ def _add_video_command(subparsers: argparse._SubParsersAction) -> None:
     download.add_argument(
         "--every",
         metavar=f"{commands.EVERY_CHANGE}|TIME",
-        help=f"With --download frames, save a folder of JPEGs named by time, from --start to --end: {commands.EVERY_CHANGE} keeps one frame per visible change, caught once it settles, which downloads that part of the video; a TIME such as 10 or 0.5 seconds keeps the first frame at or after every such interval, keyframe or not, fetching little more than those frames, and a rerun fetches only the ones missing or no longer full size",
+        help=f"With --download frames, save a folder of JPEGs named by time, from --start to --end: {commands.EVERY_CHANGE} keeps one frame per visible change, caught finished, which downloads that part of the video; a TIME such as 10 or 0.5 seconds keeps the first frame at or after every such interval, keyframe or not, fetching little more than those frames, and a rerun fetches only the ones missing or no longer full size",
     )
     download.add_argument(
         "--output",

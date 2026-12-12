@@ -36,7 +36,9 @@ if TYPE_CHECKING:
 CONTEXT_SECONDS = 30
 MARKER = "[THE FRAME APPEARS HERE]"
 FRAME_ASSET = "frame"
-REQUEST_SIZE = (640, 360)
+# A frame asked about alone answers as it does at COMPARED_SIZE down to ALONE_SIZE, for fewer tokens and quicker replies, and below it leaves text unread; two frames compared any smaller than COMPARED_SIZE are judged the same item less often, which splits items.
+ALONE_SIZE = (480, 270)
+COMPARED_SIZE = (640, 360)
 # Pillow releases the GIL while decoding and encoding, so threads speed this up.
 ASSET_WORKERS = 4
 # Applied to the combined score, so speech can lift a frame over it but never push one under.
@@ -47,15 +49,16 @@ YES = 0.5
 OUTLIER_SPREADS = 4.0
 # So a video whose scores barely differ loses nothing to a spread near zero.
 OUTLIER_MIN_DISTANCE = 0.1
-SAME_ITEM = 0.6
-# Items far apart are compared only because their colours match closest among many, which leans the model towards yes, and a wrong yes deletes a scene, so a repeat needs a surer answer than neighbours do.
+# Neighbours either side of a scene change still look alike, and the model answers them unsure rather than no, so a lower bar chains several scenes into one item that keeps a single frame; higher splits one scene into items that are each picked.
+SAME_ITEM = 0.8
+# Items far apart are compared only because their colours match closest among many, which leans the model towards yes, and a wrong yes deletes a scene, so a repeat needs a sure answer, as neighbours do.
 REPEAT = 0.8
-# Colour only shortlists the pairs same_item judges: more finds repeats whose colours changed more, at about one request per item each.
-LOOKALIKES = 2
+# Colour only shortlists the pairs same_item judges: each more finds repeats whose colours changed more, at about one request per item, though a second rarely changes the picks.
+LOOKALIKES = 1
 CONTEXT_WEIGHT = 0.25
 # The share of its score an item loses at the same moment as a ranked one. Higher lets a weak frame far from every pick outrank a strong one near a pick.
 NEARNESS_WEIGHT = 0.25
-# Items span several keyframes, so a few failed requests rarely lose content. More than this share failing in any step means the host is failing and the ranking would have holes.
+# Items span several candidates, so a few failed requests rarely lose content. More than this share failing in any step means the host is failing and the ranking would have holes.
 MAX_FAILED_SHARE = 0.1
 FRAME_QUESTIONS = {
     "has_information": Noul(
@@ -83,6 +86,12 @@ CONTEXT_QUESTIONS = {
         instructions=f"Does the frame show the specific thing the narrator describes around {MARKER}? Counts: the actual object, product, device, place, experiment, demo, or process being talked about, or a close view of it. Does not count: generic or stock footage that only sets a mood, a person talking to the camera, or a shot unrelated to the words."
     )
 }
+
+
+@dataclass(frozen=True, slots=True)
+class FrameAssets:
+    alone: dict[str, str]
+    compared: dict[str, str]
 
 
 @dataclass(frozen=True, slots=True)
@@ -166,19 +175,18 @@ class DecisionRequests:
         return " ".join(self._warnings) or None
 
 
-def frame_assets(frames: list[StoredFrame]) -> list[dict[str, str]]:
-    """Each frame shrunk to REQUEST_SIZE and encoded as a request image."""
+def frame_assets(frames: list[StoredFrame]) -> list[FrameAssets]:
     with ThreadPoolExecutor(ASSET_WORKERS) as executor:
-        return list(executor.map(_asset, [frame.image_path for frame in frames]))
+        return list(executor.map(_assets, [frame.image_path for frame in frames]))
 
 
 def judge_pictures(
-    requests: DecisionRequests, assets: list[dict[str, str]]
+    requests: DecisionRequests, assets: list[FrameAssets]
 ) -> list[dict[str, float] | None]:
     """FRAME_QUESTIONS for each frame alone, None where its request failed, which leaves the frame out."""
     return requests.ask(
         FRAME_QUESTIONS,
-        [DecisionInput([FRAME_ASSET], {FRAME_ASSET: asset}) for asset in assets],
+        [DecisionInput([FRAME_ASSET], {FRAME_ASSET: asset.alone}) for asset in assets],
         "frame",
         "so those frames were left out of the ranking",
     )
@@ -187,7 +195,7 @@ def judge_pictures(
 def judge_speech(
     requests: DecisionRequests,
     frames: list[StoredFrame],
-    assets: list[dict[str, str]],
+    assets: list[FrameAssets],
     pictures: list[dict[str, float] | None],
     document: TranscriptDocument | None,
 ) -> dict[int, dict[str, float] | None]:
@@ -215,7 +223,7 @@ def judge_speech(
     illustrations = requests.ask(
         CONTEXT_QUESTIONS,
         [
-            DecisionInput([text, FRAME_ASSET], {FRAME_ASSET: assets[index]})
+            DecisionInput([text, FRAME_ASSET], {FRAME_ASSET: assets[index].alone})
             for index, text in speech.items()
         ],
         "speech",
@@ -266,15 +274,15 @@ class Items:
 def join_neighbours(
     requests: DecisionRequests,
     frames: list[StoredFrame],
-    assets: list[dict[str, str]],
+    assets: list[FrameAssets],
     passing: dict[int, FrameDecision],
 ) -> Items:
     """Neighbouring frames that both stay join one item when the later one builds on the earlier, or else when same_item answers SAME_ITEM or more; a failed request keeps its pair apart.
 
-    Each item keeps its most drawn frame, since the model scores every stage of a build alike, so a half-drawn one would otherwise often stand for it.
+    Each item keeps its best-scored frame, leaving out any frame the next one builds on, since the model scores every stage of a build alike, so a half-drawn one would otherwise often stand for it.
     """
     neighbours = [(index - 1, index) for index in passing if index - 1 in passing]
-    # Only frames in a neighbour pair compare edges or compete inside an item; a drawing's mean is the frame's ink, the share of it that is drawn.
+    # Only frames in a neighbour pair compare edges.
     paired = sorted({index for pair in neighbours for index in pair})
     with ThreadPoolExecutor(ASSET_WORKERS) as executor:
         drawings = dict(
@@ -308,11 +316,13 @@ def join_neighbours(
             items[-1].append(index)
         else:
             items.append([index])
+    stages = {first for first, _ in builds}
     return Items(
         [
-            item[0]
-            if len(item) == 1
-            else max(item, key=lambda index: drawings[index].mean())
+            max(
+                (index for index in item if index not in stages),
+                key=lambda index: passing[index].score,
+            )
             for item in items
         ],
         [ties.get((before[-1], after[0])) for before, after in pairwise(items)],
@@ -322,7 +332,7 @@ def join_neighbours(
 def find_repeats(
     requests: DecisionRequests,
     frames: list[StoredFrame],
-    assets: list[dict[str, str]],
+    assets: list[FrameAssets],
     items: Items,
 ) -> frozenset[tuple[int, int]]:
     """Pairs of chosen frames, lower index first, that show one item again far apart: same_item at REPEAT or more for each item and its LOOKALIKES closest items in colour, unless join_neighbours compared them."""
@@ -394,19 +404,24 @@ def _drawing(frame: StoredFrame) -> np.ndarray:
     return edges(small_gray(frame.load().image))
 
 
-def _asset(path: Path) -> dict[str, str]:
+def _assets(path: Path) -> FrameAssets:
     with Image.open(path) as image:
-        small = image.convert("RGB")
-    small.thumbnail(REQUEST_SIZE)
+        original = image.convert("RGB")
+    return FrameAssets(_jpeg(original, ALONE_SIZE), _jpeg(original, COMPARED_SIZE))
+
+
+def _jpeg(image: Image.Image, size: tuple[int, int]) -> dict[str, str]:
+    small = image.copy()
+    small.thumbnail(size)
     buffer = io.BytesIO()
     small.save(buffer, "JPEG", quality=85)
     return image_asset(buffer.getvalue())
 
 
-def _pair(first: dict[str, str], second: dict[str, str]) -> DecisionInput:
+def _pair(first: FrameAssets, second: FrameAssets) -> DecisionInput:
     return DecisionInput(
         ["FIRST frame:", "first", "SECOND frame:", "second"],
-        {"first": first, "second": second},
+        {"first": first.compared, "second": second.compared},
     )
 
 

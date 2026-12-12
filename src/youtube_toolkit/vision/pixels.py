@@ -11,6 +11,8 @@ DETECTOR_WIDTH = 320
 DETECTOR_HEIGHT = 180
 THUMBNAIL_WIDTH = 160
 THUMBNAIL_HEIGHT = 90
+GLANCE_WIDTH = 16
+GLANCE_HEIGHT = 9
 INK_EDGE_THRESHOLDS = (80, 160)
 # A frame that a mix of the frames on either side fits with under this share of the nearer one's pixel error is a cross-fade or fade.
 CROSS_FADE_FIT_RATIO = 0.4
@@ -53,14 +55,26 @@ def thumbnail(gray: np.ndarray) -> np.ndarray:
     )
 
 
+def glance(gray: np.ndarray) -> np.ndarray:
+    """The frame shrunk until only its layout of light and dark is left, where motion blur and a subject moving within one shot barely register."""
+    return cv2.resize(gray, (GLANCE_WIDTH, GLANCE_HEIGHT), interpolation=cv2.INTER_AREA)
+
+
 def builds_on(earlier: np.ndarray, later: np.ndarray) -> bool:
     """Whether the edges `later` show the drawing in the edges `earlier` further along, as a build that keeps what was drawn and adds to it does."""
     if not earlier.any():
         return False
-    near = cv2.dilate(later.astype(np.uint8), np.ones((5, 5), np.uint8)) > 0
-    lost = 1 - (earlier & near).sum() / earlier.sum()
+    lost = 1 - kept_share(earlier, later)
     growth = later.mean() / earlier.mean() - 1
     return bool(lost <= 1 - BUILD_KEPT and growth >= BUILD_GROWTH_PER_LOSS * lost)
+
+
+def kept_share(drawing: np.ndarray, other: np.ndarray) -> float:
+    """The share of the edges in `drawing` that `other` has an edge within two pixels of, 1.0 when `drawing` has none."""
+    if not drawing.any():
+        return 1.0
+    near = cv2.dilate(other.astype(np.uint8), np.ones((5, 5), np.uint8)) > 0
+    return float((drawing & near).sum() / drawing.sum())
 
 
 def is_cross_fade(frame: np.ndarray, before: np.ndarray, after: np.ndarray) -> bool:

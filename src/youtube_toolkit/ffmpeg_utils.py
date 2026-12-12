@@ -37,10 +37,6 @@ BULK_DECODE_OPTIONS = (
 )
 # showinfo logs one line per frame: `[Parsed_showinfo_0 @ ADDRESS] n:N pts:PTS pts_time:SECONDS ...` → `SECONDS`.
 SHOWINFO_PTS_TIME = re.compile(rb"Parsed_showinfo[^\n]*?pts_time:\s*(-?[0-9.]+)")
-# The same line with whether the frame is a keyframe: `... pts_time:64.4167 duration:1 iskey:0 type:P` → (`64.4167`, `0`).
-SHOWINFO_KEYED_PTS_TIME = re.compile(
-    rb"Parsed_showinfo[^\n]*?pts_time:\s*(-?[0-9.]+)[^\n]*?iskey:([01])"
-)
 # showinfo prints times to the microsecond, so one can print just before the frame's own.
 SHOWINFO_ROUNDING_SECONDS = 1e-6
 SAMPLE_RATE = 16_000
@@ -130,8 +126,8 @@ def sample_frames(
     height: int,
     hardware: str | None,
     keep: Sequence[int] | None = None,
-) -> tuple[list[float], list[bool], list[np.ndarray]]:
-    """Every keyframe from `start` to `stop` seconds and, between keyframes, each frame at least `interval` seconds after the last one taken, with their absolute times and which are keyframes.
+) -> tuple[list[float], list[np.ndarray]]:
+    """Every keyframe from `start` to `stop` seconds and, between keyframes, each frame at least `interval` seconds after the last one taken, with their absolute times.
 
     hardware names a method from hardware_method to decode on, or None for the processor; both give the same frames.
     keep names samples by their position among those of a call with the same window and interval, which takes the same frames at any size; None keeps every sample, and an empty keep is not allowed.
@@ -150,21 +146,14 @@ def sample_frames(
         height=height,
         loglevel="info",
     )
-    found = [
-        (float(offset), key == b"1")
-        for offset, key in SHOWINFO_KEYED_PTS_TIME.findall(log)
-    ]
+    found = list(map(float, SHOWINFO_PTS_TIME.findall(log)))
     if len(found) != len(frames):
         raise ValueError(
             f"FFmpeg reported {len(found)} sample timestamps for {len(frames)} frames"
         )
     # Decoding stops at packet times, so the last frame can be one shown just past the window.
-    inside = sum(offset < stop - start for offset, _ in found)
-    return (
-        [start + offset for offset, _ in found[:inside]],
-        [key for _, key in found[:inside]],
-        frames[:inside],
-    )
+    inside = sum(offset < stop - start for offset in found)
+    return [start + offset for offset in found[:inside]], frames[:inside]
 
 
 def sample_frame_pairs(
@@ -177,8 +166,8 @@ def sample_frame_pairs(
     small: tuple[int, int],
     large: tuple[int, int],
     hardware: str | None,
-) -> Iterator[tuple[float, bool, np.ndarray, np.ndarray]]:
-    """sample_frames' samples at two sizes from one decode, each as its absolute time, whether it is a keyframe, and its small and large frames, byte for byte what sample_frames gives at each size.
+) -> Iterator[tuple[float, np.ndarray, np.ndarray]]:
+    """sample_frames' samples at two sizes from one decode, each as its absolute time and its small and large frames, byte for byte what sample_frames gives at each size.
 
     Samples come as FFmpeg writes them, so a caller holds only the large frames it keeps; the large size must be at least as wide as the small.
     Failures raise as sample_frames' do, after the samples before them have come.
@@ -206,7 +195,7 @@ def sample_frame_pairs(
     small_bytes = width * small_height * 3
     tail: deque[bytes] = deque(maxlen=FAILURE_LINES)
     found = 0
-    shown: Queue[tuple[float, bool] | None] = Queue()
+    shown: Queue[float | None] = Queue()
     timed_out = threading.Event()
 
     def read_log(stream: IO[bytes]) -> None:
@@ -215,9 +204,9 @@ def sample_frame_pairs(
         for line in stream:
             if line.strip():
                 tail.append(line)
-            if sample := SHOWINFO_KEYED_PTS_TIME.search(line):
+            if sample := SHOWINFO_PTS_TIME.search(line):
                 found += 1
-                shown.put((float(sample[1]), sample[2] == b"1"))
+                shown.put(float(sample[1]))
         shown.put(None)
 
     def stop_running() -> None:
@@ -240,15 +229,13 @@ def sample_frame_pairs(
                     leftover = len(large_frame) + len(small_frame)
                     break
                 read += 1
-                sample = shown.get()
-                if sample is None:
+                offset = shown.get()
+                if offset is None:
                     break
-                offset, key = sample
                 # Decoding stops at packet times, so the last frame can be one shown just past the window.
                 if offset < stop - start:
                     yield (
                         start + offset,
-                        key,
                         np.frombuffer(small_frame, dtype=np.uint8).reshape(
                             small_height, width, 3
                         )[:, :small_width],

@@ -37,6 +37,7 @@ DOCUMENT = TranscriptDocument(
 )
 
 
+# Test frames are smaller than both request sizes, so a frame's alone and compared images are the same bytes and one key serves both.
 def frame(tmp_path, timestamp: float) -> StoredFrame:
     path = tmp_path / f"frame-{timestamp}.jpg"
     # Noise makes every frame unlike the others, so picking skips none for looking alike.
@@ -93,9 +94,9 @@ def test_context_marks_the_frame_among_lines_within_thirty_seconds() -> None:
 
 
 def test_speech_lifts_footage_of_what_is_described(monkeypatch, tmp_path) -> None:
-    # 80 and 90 show one item, 100 is a talking head too plain for speech to lift, 110 footage of what is described; 195 has only music near it.
+    # 80 and 90 show one item, which keeps 90 for scoring higher once speech lifts it; 100 is a talking head too plain for speech to lift, 110 footage of what is described; 195 has only music near it.
     frames = [frame(tmp_path, t) for t in (80, 90, 100, 110, 195)]
-    data = [decisions._asset(item.image_path)["data_base64"] for item in frames]
+    data = [decisions._assets(item.image_path).alone["data_base64"] for item in frames]
     pictures = {
         data[0]: picture(has_information=0.9, visual=0.2, impressive=0.3),
         data[1]: picture(has_information=0.8, visual=0.2, impressive=0.3),
@@ -131,7 +132,7 @@ def test_speech_lifts_footage_of_what_is_described(monkeypatch, tmp_path) -> Non
     assert [
         (pick.timestamp_seconds, round(relevance["score"], 2))
         for pick, relevance in picks
-    ] == [(80, 0.93), (195, 0.8), (110, 0.35)]
+    ] == [(90, 1.0), (195, 0.8), (110, 0.35)]
     assert picks[1][1] == {
         "selection_rank": 2,
         "score": 0.8,
@@ -155,18 +156,19 @@ def test_speech_lifts_footage_of_what_is_described(monkeypatch, tmp_path) -> Non
     assert requests.warning is None
 
 
-def test_a_drawing_that_builds_up_keeps_its_most_drawn_frame_without_asking(
+def test_an_item_keeps_its_best_scored_frame_but_never_a_build_half_drawn(
     monkeypatch, tmp_path
 ) -> None:
-    # 90 adds a small box to the three 80 shows, and 100 shows something else.
+    # 90 adds a small box to the three 80 shows; 100 shows something else, and 110 is another view of it with more drawn.
     boxes = [(20, 40, 80, 100), (100, 40, 160, 100), (180, 40, 240, 100)]
     frames = [
         drawn(tmp_path, 80, boxes),
         drawn(tmp_path, 90, [*boxes, (260, 40, 290, 70)]),
         frame(tmp_path, 100),
+        drawn(tmp_path, 110, [(20 + 30 * n, 120, 40 + 30 * n, 160) for n in range(9)]),
     ]
-    data = [decisions._asset(item.image_path)["data_base64"] for item in frames]
-    information = dict(zip(data, (0.9, 0.6, 0.8), strict=True))
+    data = [decisions._assets(item.image_path).alone["data_base64"] for item in frames]
+    information = dict(zip(data, (0.9, 0.6, 0.8, 0.5), strict=True))
     asked: list[tuple[str, str]] = []
 
     def decide_each(config, *, questions, inputs):
@@ -177,13 +179,17 @@ def test_a_drawing_that_builds_up_keeps_its_most_drawn_frame_without_asking(
                 )
                 for item in inputs
             ]
-        asked.extend((image(item, "first"), image(item, "second")) for item in inputs)
-        return [result(same_item=0.0) for _ in inputs]
+        pairs = [(image(item, "first"), image(item, "second")) for item in inputs]
+        asked.extend(pairs)
+        return [
+            result(same_item=0.9 if pair == (data[2], data[3]) else 0.0)
+            for pair in pairs
+        ]
 
     monkeypatch.setattr(decisions, "decide_each", decide_each)
     picks, _ = rank(frames)
-    assert asked == [(data[1], data[2])]
-    # 90 stands for the drawing though 80 scores higher.
+    assert asked == [(data[1], data[2]), (data[2], data[3])]
+    # 90 stands for the drawing though 80 scores higher, and 100 for its item though 110 has more drawn.
     assert [pick.timestamp_seconds for pick, _ in picks] == [100, 90]
 
 
@@ -213,14 +219,14 @@ def test_a_frame_waits_behind_a_lower_scored_one_that_adds_more(
 @pytest.mark.parametrize(
     ("same_item", "picked"),
     [(0.9, [10, 100]), (0.7, [10, 200, 100])],
-    ids=["a sure repeat", "an answer that would only join neighbours"],
+    ids=["a sure repeat", "an unsure answer"],
 )
 def test_a_scene_shown_again_later_is_picked_once(
     monkeypatch, tmp_path, same_item, picked
 ) -> None:
     # 10 and 200 show one scene, with a different scene between them.
     frames = [frame(tmp_path, t) for t in (10, 100, 200)]
-    data = [decisions._asset(item.image_path)["data_base64"] for item in frames]
+    data = [decisions._assets(item.image_path).alone["data_base64"] for item in frames]
     information = dict(zip(data, (0.9, 0.8, 0.85), strict=True))
     asked: list[tuple[str, str]] = []
 

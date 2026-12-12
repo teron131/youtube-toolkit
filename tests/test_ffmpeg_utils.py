@@ -158,7 +158,7 @@ def test_sample_frames_bound_decoding_to_the_window_and_take_kept_positions(
         for n, (offset, key) in enumerate([(0.0, 1), (0.25, 0), (10.02, 0)])
     )
     calls = fake_ffmpeg(monkeypatch, pixels.tobytes(), log)
-    times, keys, frames = ffmpeg_utils.sample_frames(
+    times, frames = ffmpeg_utils.sample_frames(
         tmp_path / "v.mp4",
         60,
         70,
@@ -177,7 +177,6 @@ def test_sample_frames_bound_decoding_to_the_window_and_take_kept_positions(
         "select=eq(key\\,1)+isnan(prev_selected_t)+gte(t-prev_selected_t\\,0.25),select=eq(n\\,4)+eq(n\\,9),showinfo,"
     )
     assert times == [60.0, 60.25]
-    assert keys == [True, False]
     assert np.stack(frames).shape == (2, 180, 320, 3)
 
 
@@ -224,11 +223,8 @@ def test_sample_frame_pairs_split_each_stacked_sample_within_the_window(
     # Only the selected samples leave the device.
     assert "0.25),hwdownload,format=nv12,showinfo,split[a][b]" in graph
     assert graph.endswith("[l][s]vstack")
-    assert [(time, key) for time, key, _, _ in samples] == [
-        (60.0, True),
-        (60.25, False),
-    ]
-    for _, _, small, large in samples:
+    assert [time for time, _, _ in samples] == [60.0, 60.25]
+    for _, small, large in samples:
         assert small.shape == (2, 3, 3)
         assert (small == 9).all()
         assert large.shape == (4, 8, 3)

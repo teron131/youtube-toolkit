@@ -36,7 +36,7 @@ from youtube_toolkit.schemas import (
     VideoMetadata,
 )
 from youtube_toolkit.transcript import fetch_transcript
-from youtube_toolkit.vision import candidates as frame_selection, settling, workflow
+from youtube_toolkit.vision import candidates as frame_selection, sampling, workflow
 from youtube_toolkit.vision.decisions import DecisionUsage
 from youtube_toolkit.youtube.captions import CaptionTranscriptUnavailable
 from youtube_toolkit.youtube.client import YtDlpClient
@@ -611,8 +611,8 @@ def test_invalid_ranking_options_fail_before_fetch(monkeypatch, options) -> None
         workflow.sample_vision(VIDEO_ID, **options)
 
 
-def sampler(samples: list[tuple[float, bool, np.ndarray]], calls: list | None = None):
-    """A stand-in for sample_frames over fixed (time, keyframe, image) samples."""
+def sampler(samples: list[tuple[float, np.ndarray]], calls: list | None = None):
+    """A stand-in for sample_frames over fixed (time, image) samples."""
 
     def sample(
         _path, start, stop, _ffmpeg, *, interval, width, height, hardware, keep=None
@@ -624,28 +624,26 @@ def sampler(samples: list[tuple[float, bool, np.ndarray]], calls: list | None = 
             inside = [inside[index] for index in keep]
         images = [
             cv2.resize(image, (width, height), interpolation=cv2.INTER_AREA)
-            for _, _, image in inside
+            for _, image in inside
         ]
         return (
-            [time for time, _, _ in inside],
-            [key for _, key, _ in inside],
+            [time for time, _ in inside],
             np.array(images, dtype=np.uint8).reshape(-1, height, width, 3),
         )
 
     return sample
 
 
-def pair_sampler(samples: list[tuple[float, bool, np.ndarray]], calls: list | None):
+def pair_sampler(samples: list[tuple[float, np.ndarray]], calls: list | None):
     """A stand-in for sample_frame_pairs over the same samples as sampler."""
 
     def sample(_path, start, stop, _ffmpeg, *, interval, small, large, hardware):
         if calls is not None:
             calls.append((start, stop))
-        for time, key, image in samples:
+        for time, image in samples:
             if start <= time < stop:
                 yield (
                     time,
-                    key,
                     cv2.resize(image, small, interpolation=cv2.INTER_AREA),
                     cv2.resize(image, large, interpolation=cv2.INTER_AREA),
                 )
@@ -655,18 +653,18 @@ def pair_sampler(samples: list[tuple[float, bool, np.ndarray]], calls: list | No
 
 @pytest.fixture(params=["one decode", "two decodes"])
 def samples_from(request, monkeypatch):
-    """Serve samples through either way of settling candidates, which must pick the same frames."""
+    """Serve samples through either way of decoding them, which must keep the same frames."""
 
-    def serve(samples: list[tuple[float, bool, np.ndarray]], calls: list | None = None):
-        monkeypatch.setattr(settling, "hardware_method", lambda *_args: None)
+    def serve(samples: list[tuple[float, np.ndarray]], calls: list | None = None):
+        monkeypatch.setattr(sampling, "hardware_method", lambda *_args: None)
         monkeypatch.setattr(
-            settling,
+            sampling,
             "_decodes_once",
             lambda *_args: request.param == "one decode",
         )
-        monkeypatch.setattr(settling, "sample_frames", sampler(samples, calls))
+        monkeypatch.setattr(sampling, "sample_frames", sampler(samples, calls))
         monkeypatch.setattr(
-            settling, "sample_frame_pairs", pair_sampler(samples, calls)
+            sampling, "sample_frame_pairs", pair_sampler(samples, calls)
         )
 
     return serve
@@ -676,7 +674,9 @@ def test_candidate_grid_reaches_video_end_and_respects_exclusions(
     tmp_path, samples_from
 ) -> None:
     calls = []
-    samples = [(float(time), True, chart()) for time in np.arange(2.5, 125, 5)]
+    samples = [(float(time), chart()) for time in np.arange(2.5, 120, 5)]
+    # The last window shows a new view, so dropping repeats of the first view keeps none of it out.
+    samples.append((122.5, chart((50, 40, 30, 20))))
     samples_from(samples, calls)
     candidates = frame_selection.collect_candidates(
         tmp_path / "video.mp4",
@@ -860,13 +860,11 @@ def test_distinct_candidates_drop_a_cross_fade_and_a_blank_frame(
     keyframes = [5.0, 15.0, 25.0, 35.0, 45.0]
     images = [before, fade, after, blank, later]
     monkeypatch.setattr(
-        settling,
+        sampling,
         "decode_keyframes",
         lambda *_args, **_size: (keyframes, list(images)),
     )
-    samples_from(
-        [(time, True, image) for time, image in zip(keyframes, images, strict=True)]
-    )
+    samples_from(list(zip(keyframes, images, strict=True)))
     directory = tmp_path / "candidates"
     candidates = frame_selection.collect_candidates(
         tmp_path / "video.mp4",
@@ -882,27 +880,34 @@ def test_distinct_candidates_drop_a_cross_fade_and_a_blank_frame(
     assert sorted(directory.iterdir()) == [frame.image_path for frame in candidates]
 
 
-def test_distinct_candidates_catch_each_stretch_where_it_settles(
+def test_distinct_candidates_keep_the_most_drawn_of_look_alike_neighbours(
     tmp_path, samples_from
 ) -> None:
-    """A build is caught finished, a keyframe caught mid-wipe gives way to the still scene after it, and a near-copy with more drawn takes the earlier one's place."""
-    finished, scene = chart(), chart((50, 40, 30, 20))
-    wipe = np.hstack([finished[:, :480], scene[:, 480:]])
+    """A build is caught finished, a smeared step of a moving shot gives way to its sharp neighbour, a sample unlike its neighbours stays, a near-copy with more drawn takes the earlier one's place, and a sparse page stays beside a busier look-alike that drops its drawing."""
+    scene = chart((70, 10, 70, 10))
     marked = scene.copy()
     marked[150:162, 870:882] = 0
+    title = np.full_like(scene, 240)
+    for column in range(4):
+        title[250:274, 120 + column * 80 : 180 + column * 80] = 30
+    replaced = np.full_like(scene, 240)
+    for column in range(3):
+        for row in range(3):
+            replaced[
+                150 + row * 100 : 174 + row * 100,
+                560 + column * 100 : 620 + column * 100,
+            ] = 30
     samples = [
-        (0.0, True, chart((20,))),
-        (0.25, False, chart((20, 30))),
-        (0.5, False, chart((20, 30, 40))),
-        (0.75, False, finished),
-        (1.0, False, finished),
-        (1.25, False, finished),
-        (1.5, True, wipe),
-        (1.75, False, scene),
-        (2.0, False, scene),
-        (2.25, False, scene),
-        (2.5, True, marked),
-        (2.75, False, marked),
+        (0.0, chart((20,))),
+        (0.5, chart((20, 30))),
+        (1.0, chart((20, 30, 40))),
+        (1.5, chart()),
+        (2.0, scene),
+        (2.5, cv2.blur(scene, (61, 1))),
+        (3.0, chart((10, 60, 10, 60))),
+        (3.5, marked),
+        (4.0, title),
+        (4.5, replaced),
     ]
     samples_from(samples)
     directory = tmp_path / "candidates"
@@ -910,34 +915,35 @@ def test_distinct_candidates_catch_each_stretch_where_it_settles(
         tmp_path / "video.mp4",
         "ffmpeg",
         start=100,
-        duration=3,
+        duration=5,
         frame_size=(frame_selection.CANDIDATE_WIDTH, frame_selection.CANDIDATE_HEIGHT),
         directory=directory,
         excluded_intervals=[],
         distinct=True,
     )
-    assert [frame.timestamp_seconds for frame in candidates] == [101.25, 102.75]
+    assert [frame.timestamp_seconds for frame in candidates] == [
+        101.5,
+        103.0,
+        103.5,
+        104.0,
+        104.5,
+    ]
     assert sorted(directory.iterdir()) == [frame.image_path for frame in candidates]
 
 
-def test_distinct_candidates_settle_stretches_across_window_edges(
+def test_distinct_candidates_compare_neighbours_across_window_edges(
     tmp_path, samples_from
 ) -> None:
-    """A stretch settles on its finished frame whether that comes after the window edge it crosses or before it."""
-    finished, scene, later = chart(), chart((50, 40, 30, 20)), chart((10, 50, 10, 50))
-    building = [chart((20,)), chart((20, 30)), chart((20, 30, 40))]
-    moving = [chart((60,)), chart((60, 60)), chart((60, 60, 60))]
+    """A sample gives way to a neighbour showing the same view with more drawn whether that neighbour comes after the window edge or before it."""
+    scene = chart((70, 10, 70, 10))
     samples = [
-        *((58 + index / 4, index == 0, image) for index, image in enumerate(building)),
-        *((58.75 + index / 4, False, finished) for index in range(9)),
-        (61.0, True, scene),
-        (61.25, False, scene),
-        (118.0, True, building[0]),
-        (118.25, False, building[1]),
-        *((118.5 + index / 4, False, later) for index in range(6)),
-        *((120 + index / 4, False, image) for index, image in enumerate(moving)),
-        (121.0, True, chart((30, 30))),
-        (121.25, False, chart((30, 30))),
+        (59.0, chart((20, 30))),
+        (59.5, chart((20, 30, 40))),
+        (60.0, chart()),
+        (60.5, scene),
+        (119.5, scene),
+        (120.0, cv2.blur(scene, (61, 1))),
+        (120.5, chart((10, 60, 10, 60))),
     ]
     samples_from(samples)
     candidates = frame_selection.collect_candidates(
@@ -951,10 +957,10 @@ def test_distinct_candidates_settle_stretches_across_window_edges(
         distinct=True,
     )
     assert [frame.timestamp_seconds for frame in candidates] == [
-        60.75,
-        61.25,
-        119.75,
-        121.25,
+        60.0,
+        60.5,
+        119.5,
+        120.5,
     ]
 
 
@@ -962,44 +968,43 @@ def test_windows_decode_on_the_processor_and_through_hardware_beside_it(
     monkeypatch, tmp_path
 ) -> None:
     """While every worker is busy, DECODE_WORKERS windows decode on the processor and HARDWARE_WORKERS through the hardware method, and windows still come back in time order."""
-    workers = settling.DECODE_WORKERS + settling.HARDWARE_WORKERS
+    workers = sampling.DECODE_WORKERS + sampling.HARDWARE_WORKERS
     windows = workers + 2
     busy = threading.Barrier(workers, timeout=10)
     methods: dict[float, str | None] = {}
 
     def sample(_path, start, stop, _ffmpeg, *, interval, small, large, hardware):
         methods[start] = hardware
-        if start < workers * settling.DECODE_WINDOW_SECONDS:
+        if start < workers * sampling.DECODE_WINDOW_SECONDS:
             busy.wait()
         image = chart()
         yield (
             start + 1,
-            True,
             cv2.resize(image, small, interpolation=cv2.INTER_AREA),
             cv2.resize(image, large, interpolation=cv2.INTER_AREA),
         )
 
-    monkeypatch.setattr(settling, "hardware_method", lambda *_args: "cuda")
-    monkeypatch.setattr(settling, "_decodes_once", lambda *_args: True)
-    monkeypatch.setattr(settling, "sample_frame_pairs", sample)
+    monkeypatch.setattr(sampling, "hardware_method", lambda *_args: "cuda")
+    monkeypatch.setattr(sampling, "_decodes_once", lambda *_args: True)
+    monkeypatch.setattr(sampling, "sample_frame_pairs", sample)
 
     times = [
         time
-        for window_times, _ in settling.window_frames(
+        for window_times, _ in sampling.window_frames(
             tmp_path / "video.mp4",
             "ffmpeg",
-            windows * settling.DECODE_WINDOW_SECONDS,
+            windows * sampling.DECODE_WINDOW_SECONDS,
             (frame_selection.CANDIDATE_WIDTH, frame_selection.CANDIDATE_HEIGHT),
-            settled=True,
+            sampled=True,
         )
         for time in window_times
     ]
 
-    starts = [window * settling.DECODE_WINDOW_SECONDS for window in range(windows)]
+    starts = [window * sampling.DECODE_WINDOW_SECONDS for window in range(windows)]
     assert times == [start + 1 for start in starts]
     assert Counter(methods[start] for start in starts[:workers]) == {
-        None: settling.DECODE_WORKERS,
-        "cuda": settling.HARDWARE_WORKERS,
+        None: sampling.DECODE_WORKERS,
+        "cuda": sampling.HARDWARE_WORKERS,
     }
 
 
