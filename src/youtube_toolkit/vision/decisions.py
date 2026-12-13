@@ -1,4 +1,4 @@
-"""The decision route's steps, which vision/workflow.py runs in order: the questions a decision model answers about candidate frames, how the answers score and keep frames, joining views of one item, and ranking the items.
+"""Pick frames by asking a decision model what each shows, then comparing neighbouring views and likely repeats.
 
 The picture questions never see the speech, so a narrator naming a title card cannot raise its picture score.
 """
@@ -6,7 +6,7 @@ The picture questions never see the speech, so a narrator naming a title card ca
 from __future__ import annotations
 
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 import io
 from itertools import pairwise
 from typing import TYPE_CHECKING
@@ -18,6 +18,8 @@ from typesafe_sdk import Answer, Asset, Content, Noul, NoulAnswer
 from ..config import DecisionConfig
 from ..decisions import DecisionError, DecisionResult, decide
 from ..execution import step
+from ..usage_utils import sum_reported
+from .candidates import Pick, StoredFrame, select_ranked_frames
 from .pixels import builds_on, edges, small_gray
 from .text import SOUND_ANNOTATION
 
@@ -25,33 +27,32 @@ if TYPE_CHECKING:
     from pathlib import Path
 
     from ..schemas import TranscriptDocument, TranscriptSegment
-    from .candidates import StoredFrame
 
 CONTEXT_SECONDS = 30
 MARKER = "[THE FRAME APPEARS HERE]"
-# A frame asked about alone answers as it does at COMPARED_SIZE down to ALONE_SIZE, for fewer tokens and quicker replies, and below it leaves text unread; two frames compared any smaller than COMPARED_SIZE are judged the same item less often, which splits items.
+# Single-frame questions can use smaller images. Further shrinking them obscures text, while shrinking pairs can split views of one item.
 ALONE_SIZE = (480, 270)
 COMPARED_SIZE = (640, 360)
 # Pillow releases the GIL while decoding and encoding, so threads speed this up.
 ASSET_WORKERS = 4
 # Applied to the combined score, so speech can lift a frame over it but never push one under.
 MIN_SCORE = 0.30
-# The model's own yes. A frame also needs one to some question, since several doubtful answers can add up past MIN_SCORE on a blank page.
+# Several uncertain answers can clear MIN_SCORE on a blank frame. Require a positive answer as well.
 YES = 0.5
 # Catches the logos, outros, and fading frames the model says yes to in a video whose frames mostly score far higher. Lower cuts ordinary frames of a video whose scores spread widely; higher keeps more of those outliers.
 OUTLIER_SPREADS = 4.0
 # So a video whose scores barely differ loses nothing to a spread near zero.
 OUTLIER_MIN_DISTANCE = 0.1
-# Neighbours either side of a scene change still look alike, and the model answers them unsure rather than no, so a lower bar chains several scenes into one item that keeps a single frame; higher splits one scene into items that are each picked.
+# A lower threshold can chain distinct scenes into one item. A higher one can split a single scene.
 SAME_ITEM = 0.8
-# Items far apart are compared only because their colours match closest among many, which leans the model towards yes, and a wrong yes deletes a scene, so a repeat needs a sure answer, as neighbours do.
+# Colour shortlisting biases comparisons toward a match, so require a confident answer before suppressing a distant scene.
 REPEAT = 0.8
-# Colour only shortlists the pairs same_item judges: each more finds repeats whose colours changed more, at about one request per item, though a second rarely changes the picks.
+# Each additional colour neighbour costs about one comparison per item.
 LOOKALIKES = 1
 CONTEXT_WEIGHT = 0.25
 # The share of its score an item loses at the same moment as a ranked one. Higher lets a weak frame far from every pick outrank a strong one near a pick.
 NEARNESS_WEIGHT = 0.25
-# Items span several candidates, so a few failed requests rarely lose content. More than this share failing in any step means the host is failing and the ranking would have holes.
+# A few missing comparisons leave other frames of an item available. Stop when a single step loses too many responses.
 MAX_FAILED_SHARE = 0.1
 FRAME_QUESTIONS = {
     "has_information": Noul(
@@ -106,15 +107,12 @@ class DecisionUsage:
     input_tokens: int | None
     output_tokens: int | None
     cost_usd: float | None
-    # Requests run concurrently, so this sum is far longer than the ranking took.
+    # Concurrent requests overlap, so summed provider time can exceed wall time.
     provider_seconds: float | None
 
 
 class DecisionRequests:
-    """Sends each step's requests and keeps every step's usage and failures.
-
-    More than MAX_FAILED_SHARE of a step's requests failing raises DecisionError; fewer cost what that step's consequence says, and warning names them.
-    """
+    """Accumulate usage across ranking steps. A step exceeding MAX_FAILED_SHARE aborts ranking, while smaller losses produce a warning describing their effect."""
 
     def __init__(self, config: DecisionConfig) -> None:
         self._config = config
@@ -129,15 +127,10 @@ class DecisionRequests:
         consequence: str,
     ) -> list[dict[str, float] | None]:
         """Each request's answers as probabilities, None where it failed."""
-        if requests:
-            step(
-                "sending %s requests to %s: %d", noun, self._config.model, len(requests)
-            )
-        rows = (
-            decide(self._config, questions=questions, requests=requests)
-            if requests
-            else []
-        )
+        if not requests:
+            return []
+        step("sending %s requests to %s: %d", noun, self._config.model, len(requests))
+        rows = decide(self._config, questions=questions, requests=requests)
         errors = [row for row in rows if isinstance(row, DecisionError)]
         if len(errors) > MAX_FAILED_SHARE * len(rows):
             raise DecisionError(
@@ -157,17 +150,52 @@ class DecisionRequests:
 
     @property
     def usage(self) -> DecisionUsage:
-        provider_seconds = _total([result.provider_seconds for result in self._results])
+        provider_seconds = sum_reported(
+            [result.provider_seconds for result in self._results]
+        )
         return DecisionUsage(
-            _total([result.input_tokens for result in self._results]),
-            _total([result.output_tokens for result in self._results]),
-            _total([result.cost_usd for result in self._results]),
+            sum_reported([result.input_tokens for result in self._results]),
+            sum_reported([result.output_tokens for result in self._results]),
+            sum_reported([result.cost_usd for result in self._results]),
             None if provider_seconds is None else round(provider_seconds, 3),
         )
 
     @property
     def warning(self) -> str | None:
         return " ".join(self._warnings) or None
+
+
+def rank_by_decisions(
+    candidates: list[StoredFrame],
+    document: TranscriptDocument | None,
+    config: DecisionConfig,
+    *,
+    duration: float,
+    max_frames: int,
+    min_gap_seconds: float,
+) -> tuple[list[Pick], DecisionRequests]:
+    """Return picks in rank order with the usage and warnings accumulated across ranking steps."""
+    requests = DecisionRequests(config)
+    assets = frame_assets(candidates)
+    pictures = judge_pictures(requests, assets)
+    illustrations = judge_speech(requests, candidates, assets, pictures, document)
+    passing = score_frames(pictures, illustrations)
+    items = join_neighbours(requests, candidates, assets, passing)
+    repeats = find_repeats(requests, candidates, assets, items)
+    order = rank_items(
+        items, passing, candidates, even_gap_seconds=duration / max_frames
+    )
+    picks = select_ranked_frames(
+        candidates,
+        order,
+        max_frames=max_frames,
+        min_gap_seconds=min_gap_seconds,
+        repeats=repeats,
+    )
+    return [
+        (frame, {"selection_rank": rank, **asdict(passing[index])})
+        for rank, (index, frame) in enumerate(picks, start=1)
+    ], requests
 
 
 def frame_assets(frames: list[StoredFrame]) -> list[FrameAssets]:
@@ -194,10 +222,9 @@ def judge_speech(
     pictures: list[dict[str, float] | None],
     document: TranscriptDocument | None,
 ) -> dict[int, dict[str, float] | None]:
-    """illustrative for each frame with speech within CONTEXT_SECONDS that score_frames could still keep, shown with that speech and keyed by frame index.
+    """Ask only where nearby speech could help a frame pass. Results are keyed by frame index.
 
-    A None document means the video has no speech to show, so nothing is asked.
-    A failed request leaves None, so the picture alone scores that frame.
+    Without a document there are no speech requests. Failed requests leave the picture score unchanged.
     """
     speech: dict[int, str] = {}
     if document is not None:
@@ -228,9 +255,10 @@ def score_frames(
     pictures: list[dict[str, float] | None],
     illustrations: dict[int, dict[str, float] | None],
 ) -> dict[int, FrameDecision]:
-    """The frames that stay, keyed by index in time order: each scores max(has_information, visual) + CONTEXT_WEIGHT x illustrative and needs MIN_SCORE, a YES among those three answers, and a YES to loaded.
+    """Keep passing frames in time order. Score the stronger of information and visual interest, plus the weighted speech match.
 
-    A frame without a YES to illustrative must also score no further below the median score of the frames passing those rules than OUTLIER_SPREADS median absolute deviations, or OUTLIER_MIN_DISTANCE when that is more; a frame the speech describes is spared, since its lift from CONTEXT_WEIGHT lands it near MIN_SCORE by design.
+    The frame must clear MIN_SCORE, be fully loaded and have at least one positive answer about the picture or its connection to speech.
+    A strong speech match exempts a frame from the low-score outlier filter because its contribution alone is close to the minimum.
     """
     decisions = (
         (index, _decision(picture, illustrations.get(index)))
@@ -274,21 +302,17 @@ def join_neighbours(
     Each item keeps its best-scored frame, leaving out any frame the next one builds on, since the model scores every stage of a build alike, so a half-drawn one would otherwise often stand for it.
     """
     neighbours = [(index - 1, index) for index in passing if index - 1 in passing]
-    # Only frames in a neighbour pair compare edges.
     paired = sorted({index for pair in neighbours for index in pair})
     with ThreadPoolExecutor(ASSET_WORKERS) as executor:
-        drawings = dict(
-            zip(
-                paired,
-                executor.map(_drawing, [frames[index] for index in paired]),
-                strict=True,
+        drawings = executor.map(_drawing, (frames[index] for index in paired))
+        # Adjacent results can straddle a rejected frame. Only consecutive candidate indices form a neighbour pair.
+        builds = {
+            (first, second)
+            for (first, before), (second, after) in pairwise(
+                zip(paired, drawings, strict=True)
             )
-        )
-    builds = {
-        (first, second)
-        for first, second in neighbours
-        if builds_on(drawings[first], drawings[second])
-    }
+            if second == first + 1 and builds_on(before, after)
+        }
     pairs = [pair for pair in neighbours if pair not in builds]
     answers = requests.ask(
         SAME_ITEM_QUESTIONS,
@@ -363,33 +387,30 @@ def rank_items(
     A tie across several items is the weakest one on the way, since a repeat needs every step between them to be one.
     The answer and the gap are the weights, so no cutoff decides what counts as a repeat or as too close.
     """
-    scores = [passing[index].score for index in items.frames]
-    ties = [tie or 0.0 for tie in items.ties]
-    times = [frames[index].timestamp_seconds for index in items.frames]
-    novelty = [1.0] * len(scores)
-    spread = [1.0] * len(scores)
+    scores = np.array([passing[index].score for index in items.frames], dtype=float)
+    ties = np.array([tie or 0.0 for tie in items.ties])
+    times = np.array(
+        [frames[index].timestamp_seconds for index in items.frames], dtype=float
+    )
+    novelty = np.ones(len(scores))
+    spread = np.ones(len(scores))
+    ranked = np.zeros(len(scores), dtype=bool)
     order: list[int] = []
-    unranked = set(range(len(scores)))
-
-    def worth(item: int) -> tuple[float, int]:
-        return scores[item] * novelty[item] * spread[item], -item
-
-    while unranked:
-        best = max(unranked, key=worth)
-        unranked.remove(best)
-        order.append(best)
-        tie = 1.0
-        for item in range(best + 1, len(scores)):
-            tie = min(tie, ties[item - 1])
-            novelty[item] = min(novelty[item], 1 - tie)
-        tie = 1.0
-        for item in range(best - 1, -1, -1):
-            tie = min(tie, ties[item])
-            novelty[item] = min(novelty[item], 1 - tie)
-        for item in unranked:
-            nearness = max(0.0, 1 - abs(times[item] - times[best]) / even_gap_seconds)
-            spread[item] = min(spread[item], 1 - NEARNESS_WEIGHT * nearness)
-    return [items.frames[item] for item in order]
+    for _ in items.frames:
+        worth = scores * novelty * spread
+        worth[ranked] = -np.inf
+        # argmax breaks ties in time order.
+        best = int(worth.argmax())
+        ranked[best] = True
+        order.append(items.frames[best])
+        # Walk outwards on each side of the pick, carrying the weakest tie so far.
+        left = np.minimum.accumulate(ties[:best][::-1])[::-1]
+        right = np.minimum.accumulate(ties[best:])
+        novelty[:best] = np.minimum(novelty[:best], 1 - left)
+        novelty[best + 1 :] = np.minimum(novelty[best + 1 :], 1 - right)
+        nearness = np.maximum(0.0, 1 - np.abs(times - times[best]) / even_gap_seconds)
+        spread = np.minimum(spread, 1 - NEARNESS_WEIGHT * nearness)
+    return order
 
 
 def _drawing(frame: StoredFrame) -> np.ndarray:
@@ -424,14 +445,17 @@ def _lookalikes(
         shares = np.sqrt(np.stack(list(executor.map(_colours, paths))))
     # Bhattacharyya overlap of the colour histograms, 1 for identical colours.
     similarity = shares @ shares.T
+    np.fill_diagonal(similarity, -np.inf)
+    for first, second in compared:
+        similarity[first, second] = similarity[second, first] = -np.inf
     pairs: set[tuple[int, int]] = set()
     for item, row in enumerate(similarity):
-        closest = [
-            (min(item, other), max(item, other))
-            for other in map(int, np.argsort(-row, kind="stable"))
-            if other != item and (min(item, other), max(item, other)) not in compared
-        ]
-        pairs.update(closest[:LOOKALIKES])
+        for _ in range(LOOKALIKES):
+            other = int(row.argmax())
+            if row[other] == -np.inf:
+                break
+            pairs.add((min(item, other), max(item, other)))
+            row[other] = -np.inf
     return sorted(pairs)
 
 
@@ -511,8 +535,3 @@ def _nearby(
         <= timestamp
         <= segment.end_seconds + CONTEXT_SECONDS
     ]
-
-
-def _total[N: (int, float)](values: list[N | None]) -> N | None:
-    present = [value for value in values if value is not None]
-    return sum(present) if len(present) == len(values) else None

@@ -513,16 +513,16 @@ def test_local_pieces_become_timed_segments_at_their_offsets(
 
 def test_long_audio_is_cut_in_the_quiet_gap_before_the_limit() -> None:
     rate = ffmpeg_utils.SAMPLE_RATE
-    samples = np.ones(25 * rate, dtype=np.float32)
-    samples[8 * rate : 9 * rate] = 0.0
-    samples[17 * rate : 18 * rate] = 0.0
+    samples = np.ones(61 * rate, dtype=np.float32)
+    samples[26 * rate : 27 * rate] = 0.0
+    samples[53 * rate : 54 * rate] = 0.0
 
-    pieces = local.split_at_quiet_points(samples, max_seconds=10)
+    pieces = local.split_at_quiet_points(samples)
 
-    assert [len(piece) <= 10 * rate for piece in pieces] == [True, True, True]
+    assert [len(piece) <= 28 * rate for piece in pieces] == [True, True, True]
     assert np.array_equal(np.concatenate(pieces), samples)
-    assert 8 * rate < len(pieces[0]) < 9 * rate
-    assert 17 * rate < len(pieces[0]) + len(pieces[1]) < 18 * rate
+    assert 26 * rate < len(pieces[0]) < 27 * rate
+    assert 53 * rate < len(pieces[0]) + len(pieces[1]) < 54 * rate
 
 
 def test_model_check_runs_a_test_tone_and_reports_where_it_ran(monkeypatch) -> None:

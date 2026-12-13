@@ -10,9 +10,9 @@ from ..artifacts import write_record
 from ..execution import step
 from ..identity import (
     VideoRef,
-    normalize_youtube_url,
     require_matching_video_id,
     require_video_id,
+    video_url,
 )
 from ..schemas import VideoMetadata
 from .client import YtDlpClient
@@ -43,7 +43,7 @@ def search_comments(
     comments = payload.get("comments") or []
     document = {
         "title": payload.get("title"),
-        "url": normalize_youtube_url(video_id),
+        "url": video_url(video_id),
         "comments": _project(comments),
     }
     write_record("comments", video_id, None, document)

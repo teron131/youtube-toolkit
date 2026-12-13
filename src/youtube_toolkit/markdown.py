@@ -1,4 +1,4 @@
-"""Reading copies of transcripts and summaries, and the page layout that the interactive form's readable results share: the video's facts as a Markdown header over the text, laid out so line-based tools such as grep and sed find their way through it."""
+"""Render transcript and summary reading copies with the same title and facts as the terminal preview, laid out so line-based tools such as grep and sed find their way through it."""
 
 from __future__ import annotations
 
@@ -20,7 +20,7 @@ TRANSCRIPT_SOURCE_LABELS: dict[TranscriptSource, str] = {
     "speech-to-text": "speech-to-text",
 }
 
-# "timed" gives each caption line its start time, "sentences" gives each sentence its own line, and "article" keeps a rewrite's paragraphs; each puts the chapter titles over the text as headings.
+# Timed and sentence layouts insert chapter headings here. An article already contains its own paragraphs and headings.
 type TranscriptLayout = Literal["timed", "sentences", "article"]
 
 

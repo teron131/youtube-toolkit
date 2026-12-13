@@ -1,7 +1,4 @@
-"""Lay selected frames out as JPEG pages named `pageN.jpg`, in a grid of the requested frame size, each frame with its time printed beneath unless annotation is off.
-
-A page is deliberately not fitted to vision models' image limits: the frame resolution is the caller's choice, and a model downscales an oversized page itself.
-"""
+"""Render selected frames as numbered JPEG pages with optional timestamp footers. Keep the requested tile resolution even if the receiving model will downscale a large page."""
 
 from __future__ import annotations
 
@@ -10,7 +7,6 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from uuid import uuid4
 
-import numpy as np
 from PIL import Image, ImageDraw, ImageFont
 
 from .candidates import DecodedFrame, StoredFrame
@@ -24,6 +20,12 @@ TIMESTAMP_FONT = ImageFont.load_default(size=16)
 COLLAGE_WORKERS = 4
 
 
+def page_paths(directory: Path, count: int, *, rows: int, columns: int) -> list[Path]:
+    """All pages of this layout, in presentation order, even when some have yet to be drawn."""
+    offsets = range(0, count, rows * columns)
+    return [directory / f"page{number}.jpg" for number in range(1, len(offsets) + 1)]
+
+
 def render_collages(
     frames: Sequence[DecodedFrame | StoredFrame],
     directory: Path,
@@ -33,33 +35,22 @@ def render_collages(
     frame_size: tuple[int, int],
     timestamp_annotation: bool,
 ) -> list[Path]:
-    """Stored frames are read as their page is drawn, so a run of picks never sits in memory whole."""
-    width, height = frame_size
-    tile_height = height + (TIMESTAMP_FOOTER_HEIGHT if timestamp_annotation else 0)
-    collage_width = columns * width + COLLAGE_PADDING * (columns + 1)
-    collage_height = rows * tile_height + COLLAGE_PADDING * (rows + 1)
+    """Stored frames load as each page is drawn. Several pages can be in flight at once."""
     frames_per_page = rows * columns
     directory.mkdir(parents=True, exist_ok=True)
-    offsets = range(0, len(frames), frames_per_page)
+    pages = page_paths(directory, len(frames), rows=rows, columns=columns)
 
-    def render_page(page: int, offset: int) -> Path:
-        collage = Image.new("RGB", (collage_width, collage_height), (10, 12, 15))
-        for index, selected in enumerate(frames[offset : offset + frames_per_page]):
-            tile = _tile_image(selected)
-            if tile.size != frame_size:
-                tile = tile.resize(frame_size, Image.Resampling.LANCZOS)
-            row, column = divmod(index, columns)
-            x = COLLAGE_PADDING + column * (width + COLLAGE_PADDING)
-            y = COLLAGE_PADDING + row * (tile_height + COLLAGE_PADDING)
-            collage.paste(tile, (x, y))
-            if timestamp_annotation:
-                collage.paste(
-                    _timestamp_footer(width, selected.timestamp_seconds),
-                    (x, y + height),
-                )
-
-        output_path = directory / f"page{page}.jpg"
-        # Saved pages are reused as they are, so each is written under a unique name and renamed, leaving no partial page under its final name.
+    def save_page(page: int) -> Path:
+        offset = page * frames_per_page
+        output_path = pages[page]
+        collage = render_page(
+            frames[offset : offset + frames_per_page],
+            rows=rows,
+            columns=columns,
+            frame_size=frame_size,
+            timestamp_annotation=timestamp_annotation,
+        )
+        # A later run trusts any completed page, so publish it only after encoding finishes.
         partial = output_path.with_name(f"{output_path.name}.{uuid4().hex}.part")
         collage.save(
             partial,
@@ -73,7 +64,37 @@ def render_collages(
         return output_path
 
     with ThreadPoolExecutor(COLLAGE_WORKERS) as executor:
-        return list(executor.map(render_page, range(1, len(offsets) + 1), offsets))
+        return list(executor.map(save_page, range(len(pages))))
+
+
+def render_page(
+    frames: Sequence[DecodedFrame | StoredFrame],
+    *,
+    rows: int,
+    columns: int,
+    frame_size: tuple[int, int],
+    timestamp_annotation: bool,
+) -> Image.Image:
+    """Lay out one page in row order, keeping unused cells on the final page blank."""
+    width, height = frame_size
+    tile_height = height + (TIMESTAMP_FOOTER_HEIGHT if timestamp_annotation else 0)
+    collage_width = columns * width + COLLAGE_PADDING * (columns + 1)
+    collage_height = rows * tile_height + COLLAGE_PADDING * (rows + 1)
+    collage = Image.new("RGB", (collage_width, collage_height), (10, 12, 15))
+    for index, selected in enumerate(frames):
+        tile = _tile_image(selected)
+        if tile.size != frame_size:
+            tile = tile.resize(frame_size, Image.Resampling.LANCZOS)
+        row, column = divmod(index, columns)
+        x = COLLAGE_PADDING + column * (width + COLLAGE_PADDING)
+        y = COLLAGE_PADDING + row * (tile_height + COLLAGE_PADDING)
+        collage.paste(tile, (x, y))
+        if timestamp_annotation:
+            collage.paste(
+                _timestamp_footer(width, selected.timestamp_seconds),
+                (x, y + height),
+            )
+    return collage
 
 
 def _tile_image(frame: DecodedFrame | StoredFrame) -> Image.Image:
@@ -81,14 +102,6 @@ def _tile_image(frame: DecodedFrame | StoredFrame) -> Image.Image:
         with Image.open(frame.image_path) as image:
             return image.convert("RGB")
     return Image.fromarray(frame.image)
-
-
-def add_timestamp_footer(
-    frame: np.ndarray,
-    timestamp_seconds: float,
-) -> np.ndarray:
-    footer = _timestamp_footer(frame.shape[1], timestamp_seconds)
-    return np.concatenate((frame, np.asarray(footer)), axis=0)
 
 
 def _timestamp_footer(width: int, timestamp_seconds: float) -> Image.Image:

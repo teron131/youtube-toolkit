@@ -1,6 +1,6 @@
 """Transcript retrieval policy: captions first, then speech-to-text when allowed and set up.
 
-Chinese text is converted to Taiwan Traditional, and each document is saved in the video's folder, where a later fetch with the same speech-to-text choice reuses it.
+Chinese text is converted to Taiwan Traditional, and each document is saved in the video's folder, where a later fetch with the same speech-to-text choice and subtitle languages reuses it.
 """
 
 from __future__ import annotations
@@ -10,7 +10,7 @@ from dataclasses import asdict, replace
 from pathlib import Path
 from typing import Any, Literal, Protocol
 
-from ..artifacts import Cached, reuse, temporary_directory, video_directory
+from ..artifacts import Cached, reuse, temporary_directory
 from ..convert_zh import convert_zh, is_japanese
 from ..execution import step
 from ..identity import VideoRef, require_video_id
@@ -27,6 +27,7 @@ from ..stt import (
     transcribe_in_cloud,
     transcribe_locally,
 )
+from ..video_files import VideoFiles
 from ..youtube import (
     CaptionTranscriptUnavailable,
     YtDlpClient,
@@ -66,10 +67,10 @@ def fetch_transcript(
     metadata: dict[str, Any] | None = None,
     fresh: bool,
 ) -> Cached[TranscriptDocument]:
-    """With "fallback", speech-to-text runs only when captions are missing, and when it is not set up the caption failure stands without any audio download. "always" skips captions and fails when speech-to-text is not set up.
+    """`never` uses captions only. With `fallback`, missing captions trigger speech-to-text only when configured, otherwise the caption error stands. `always` skips captions and fails when speech-to-text is not set up.
 
-    Unless `fresh`, a cached document skips caption retrieval and speech-to-text, even if captions or settings have changed; metadata is still looked up when the caller did not supply it.
-    Supplied metadata must be a response the current operation fetched for this video, and one for another video raises ValueError.
+    Unless `fresh`, a saved document avoids both caption and speech requests, even after settings change.
+    Metadata is still fetched when absent. Supplied metadata must match this video or the call raises ValueError.
     """
     fetcher = client or YtDlpClient()
     # Captions need no stream addresses, and speech-to-text looks the video up again for them, so this lookup skips the player challenge.
@@ -80,7 +81,7 @@ def fetch_transcript(
         raise ValueError("Supplied metadata does not match requested video")
     video = VideoMetadata.from_yt_dlp(payload)
     entry = reuse(
-        video_directory(video.video_id, video.title) / "transcripts",
+        VideoFiles.for_video(video.video_id, video.title).transcripts,
         f"original_{stt}",
         {"stt": stt, "subtitle_languages": list(SUBTITLE_LANGUAGES)},
         fresh=fresh,

@@ -19,12 +19,12 @@ SENTENCE_SECONDS = 15
 PARAGRAPH_SECONDS = 45
 SENTENCE_ENDINGS = (".", "?", "!", "\u3002", "\uff1f", "\uff01")
 ENGLISH_HESITATIONS = frozenset({"uh", "um", "hmm"})
-# Captions mark sounds as [Music] or [Applause], music with note symbols, and speaker changes with >>.
+# Remove bracketed annotations, note symbols and speaker markers. `>> [Music] TEXT` → `TEXT` after whitespace cleanup.
 SOUND_ANNOTATION = re.compile(r"\[[^\]]*\]|[\u266a\u266b]|>>")
 CJK_RANGES = "\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uac00-\ud7af"
-# Each CJK character counts as a word, since those scripts put no spaces between words, and other words stop where CJK text begins.
+# Count CJK characters separately even next to Latin words. `AI技术` → `AI`, `技`, `术`.
 SPEECH_WORD = re.compile(rf"[{CJK_RANGES}]|[^\W_{CJK_RANGES}]+")
-# Narration runs 100-200 words a minute, so less than this is automatic captioning hearing words in music, not speech to rank against.
+# The minimum density limits false speech matches from stray captions over music.
 MIN_SPEECH_WORDS_PER_MINUTE = 10
 
 

@@ -13,7 +13,8 @@ import json
 import logging
 from pathlib import Path
 import re
-from typing import TYPE_CHECKING, Any, Literal
+import shutil
+from typing import Any, Literal
 import urllib.error
 import urllib.request
 from uuid import uuid4
@@ -28,13 +29,11 @@ from ..config import (
     config_value,
     stt_provider_name,
 )
-from ..execution import provider_opener, retry_transient, step
-from ..schemas import SpeechTranscription, normalize_text
+from ..execution import provider_opener, redact_api_key, retry_transient, step
+from ..schemas import SpeechTranscription
+from .gemini import GeminiProvider
 from .responses import parse_transcription
 from .synthetic_audio import tone_recording
-
-if TYPE_CHECKING:
-    from google import genai
 
 logger = logging.getLogger(__name__)
 
@@ -54,13 +53,6 @@ class HttpProvider:
     vocabulary_field: str | None = None
     language_key: str = "language"
     request_style: Literal["multipart", "vercel"] = "multipart"
-
-
-@dataclass(frozen=True, slots=True)
-class GeminiProvider:
-    label: str
-    api_key_env: str
-    model: str
 
 
 # No provider is sent a language, so each detects it; a fixed language would bias the transcription toward it.
@@ -139,7 +131,7 @@ AUDIO_CONTENT_TYPES = {
 
 
 def cloud_provider() -> CloudProvider:
-    """An unknown STT_PROVIDER falls back to the default provider, with one warning per process."""
+    """An unknown STT_PROVIDER selects the default and warns once per distinct unknown name."""
     return PROVIDERS[_known_provider(stt_provider_name())]
 
 
@@ -184,10 +176,7 @@ def cloud_stt_status() -> dict[str, Any]:
 
 
 def check_cloud_stt() -> dict[str, Any]:
-    """This is a real request that the provider bills, so it runs only when the user asks for it.
-
-    A rejected key, endpoint, or model raises with the provider's reason.
-    """
+    """Send a billable test tone. A rejected key, endpoint or model raises with the provider's reason."""
     provider = cloud_provider()
     with tone_recording() as tone_path:
         _send(tone_path, provider, [])
@@ -215,96 +204,43 @@ def _send(
         raise ValueError(
             f"{provider.api_key_env} is required for {provider.label} speech-to-text"
         )
-    if isinstance(provider, GeminiProvider):
-        return _send_to_gemini(audio_path, provider, api_key, vocabulary)
-    auth = {provider.auth_header: f"{provider.auth_prefix}{api_key}"}
-    if provider.request_style == "vercel":
-        return _send_to_vercel(audio_path, provider, auth)
-    return _send_multipart(audio_path, provider, auth, vocabulary)
-
-
-def _send_to_gemini(
-    audio_path: Path, provider: GeminiProvider, api_key: str, vocabulary: list[str]
-) -> SpeechTranscription | None:
-    """The file store takes recordings of any size; sending audio inside the request is capped at about 20 MB.
-
-    Gemini reports no detected language, so the result carries none.
-    Its word timestamps would cap audio at 30 minutes and can lower accuracy, so the result stays untimed.
-    """
-    from google import genai
-    from google.genai import errors, types
-    import httpx2
-
-    client = genai.Client(
-        api_key=api_key,
-        http_options=types.HttpOptions(
-            # The SDK defaults to v1, which has neither the transcription config nor the transcript it returns.
-            api_version="v1beta",
-            timeout=REQUEST_TIMEOUT_SECONDS * 1000,
-            retry_options=types.HttpRetryOptions(
-                attempts=REQUEST_ATTEMPTS, initial_delay=RETRY_BACKOFF_SECONDS
-            ),
-        ),
-    )
-    config = (
-        types.GenerateContentConfig(
-            audio_transcription_config=types.AudioTranscriptionConfig(
-                custom_vocabulary=vocabulary
-            )
-        )
-        if vocabulary
-        else None
-    )
     try:
-        uploaded = client.files.upload(
-            file=audio_path,
-            config=types.UploadFileConfig(mime_type=audio_content_type(audio_path)),
-        )
-        try:
-            response = client.models.generate_content(
-                model=provider.model, contents=[uploaded], config=config
+        if isinstance(provider, GeminiProvider):
+            return provider.transcribe(
+                audio_path,
+                api_key=api_key,
+                vocabulary=vocabulary,
+                mime_type=audio_content_type(audio_path),
+                timeout_seconds=REQUEST_TIMEOUT_SECONDS,
+                attempts=REQUEST_ATTEMPTS,
+                backoff_seconds=RETRY_BACKOFF_SECONDS,
             )
-        finally:
-            _delete_gemini_file(client, uploaded.name)
-    except errors.APIError as error:
-        raise RuntimeError(
-            f"{provider.label} STT request failed ({error.code}): {error.message}"
-        ) from error
-    except httpx2.TransportError as error:
-        raise RuntimeError(f"{provider.label} STT request failed: {error}") from error
-    # Any reason other than STOP, such as the output limit, leaves the rest of the recording untranscribed.
-    reason = response.candidates[0].finish_reason if response.candidates else None
-    if reason is not None and reason is not types.FinishReason.STOP:
-        raise RuntimeError(f"{provider.label} STT stopped early: {reason.name}")
-    text = " ".join(
-        part_text
-        for part in response.parts or []
-        if part.audio_transcription
-        and (part_text := normalize_text(part.audio_transcription.text))
-    )
-    return (
-        SpeechTranscription(text=text, segments=[], model=provider.model)
-        if text
-        else None
-    )
+        if provider.request_style == "vercel":
+            data, headers = _vercel_upload(audio_path, provider)
+        else:
+            data, headers = _multipart_upload(audio_path, provider, vocabulary)
+        request = urllib.request.Request(  # noqa: S310 - fixed HTTPS API endpoints from the provider table.
+            provider.url,
+            data=data,
+            headers={
+                provider.auth_header: f"{provider.auth_prefix}{api_key}",
+                **headers,
+            },
+            method="POST",
+        )
+        response = run_json_request(request, provider_name=provider.label)
+        return parse_transcription(
+            response, language_key=provider.language_key, model=provider.model
+        )
+    except RuntimeError as error:
+        if api_key not in str(error):
+            raise
+        raise RuntimeError(redact_api_key(error, api_key)) from error
 
 
-def _delete_gemini_file(client: genai.Client, name: str | None) -> None:
-    """Stored files expire by themselves after two days, so a delete that fails, or a file the API left unnamed, must not cost the transcript."""
-    from google.genai import errors
-    import httpx2
-
-    if name is None:
-        return
-    try:
-        client.files.delete(name=name)
-    except (errors.APIError, httpx2.TransportError) as error:
-        logger.warning("Could not delete the uploaded Gemini file: %s", error)
-
-
-def _send_to_vercel(
-    audio_path: Path, provider: HttpProvider, auth: dict[str, str]
-) -> SpeechTranscription | None:
+def _vercel_upload(
+    audio_path: Path, provider: HttpProvider
+) -> tuple[bytes, dict[str, str]]:
     body = BytesIO()
     body.write(b'{"audio": "')
     with audio_path.open("rb") as audio:
@@ -314,49 +250,30 @@ def _send_to_vercel(
     body.write(
         b'", "mediaType": ' + json.dumps(audio_content_type(audio_path)).encode() + b"}"
     )
-    headers = {
-        **auth,
+    return body.getvalue(), {
         **VERCEL_PROTOCOL_HEADERS,
         "ai-model-id": provider.model,
         "Content-Type": "application/json",
     }
-    return parse_transcription(
-        _request(provider, body.getvalue(), headers),
-        language_key=provider.language_key,
-        model=provider.model,
-    )
 
 
-def _send_multipart(
+def _multipart_upload(
     audio_path: Path,
     provider: HttpProvider,
-    auth: dict[str, str],
     vocabulary: list[str],
-) -> SpeechTranscription | None:
+) -> tuple[bytes, dict[str, str]]:
     fields = [(provider.model_field, provider.model), *provider.extra_fields.items()]
     vocabulary_field = provider.vocabulary_field
     if vocabulary_field is not None:
         fields += [(vocabulary_field, term) for term in vocabulary]
     body, content_type = encode_multipart_form(fields=fields, file_path=audio_path)
-    response = _request(provider, body, {**auth, "Content-Type": content_type})
-    return parse_transcription(
-        response, language_key=provider.language_key, model=provider.model
-    )
+    return body, {"Content-Type": content_type}
 
 
 def audio_content_type(audio_path: Path) -> str:
     return AUDIO_CONTENT_TYPES.get(
         audio_path.suffix.casefold(), "application/octet-stream"
     )
-
-
-def _request(
-    provider: HttpProvider, data: bytes, headers: dict[str, str]
-) -> dict[str, Any]:
-    request = urllib.request.Request(  # noqa: S310 - fixed HTTPS API endpoints from the provider table.
-        provider.url, data=data, headers=headers, method="POST"
-    )
-    return run_json_request(request, provider_name=provider.label)
 
 
 def run_json_request(
@@ -401,23 +318,17 @@ def encode_multipart_form(
 ) -> tuple[bytes, str]:
     """A field name may repeat, as vocabulary fields do; every multipart provider expects the audio under the `file` field."""
     boundary = f"----youtube-toolkit-{uuid4().hex}"
-    chunks: list[bytes] = []
+    body = BytesIO()
     for name, value in fields:
-        chunks.extend(
-            [
-                f"--{boundary}\r\n".encode(),
-                f'Content-Disposition: form-data; name="{name}"\r\n\r\n'.encode(),
-                f"{value}\r\n".encode(),
-            ]
-        )
-    chunks.extend(
-        [
-            f"--{boundary}\r\n".encode(),
-            f'Content-Disposition: form-data; name="file"; filename="{file_path.name}"\r\n'.encode(),
-            f"Content-Type: {audio_content_type(file_path)}\r\n\r\n".encode(),
-            file_path.read_bytes(),
-            b"\r\n",
-            f"--{boundary}--\r\n".encode(),
-        ]
+        body.write(f"--{boundary}\r\n".encode())
+        body.write(f'Content-Disposition: form-data; name="{name}"\r\n\r\n'.encode())
+        body.write(f"{value}\r\n".encode())
+    body.write(f"--{boundary}\r\n".encode())
+    body.write(
+        f'Content-Disposition: form-data; name="file"; filename="{file_path.name}"\r\n'.encode()
     )
-    return b"".join(chunks), f"multipart/form-data; boundary={boundary}"
+    body.write(f"Content-Type: {audio_content_type(file_path)}\r\n\r\n".encode())
+    with file_path.open("rb") as audio:
+        shutil.copyfileobj(audio, body)
+    body.write(f"\r\n--{boundary}--\r\n".encode())
+    return body.getvalue(), f"multipart/form-data; boundary={boundary}"

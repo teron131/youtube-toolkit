@@ -5,12 +5,12 @@ from __future__ import annotations
 from typing import Self, overload
 
 from ..config import EmbeddingConfig, embedding_concurrency, embedding_config
-from ..execution import collect_concurrently
+from ..execution import collect_concurrently, redact_api_key
 from .results import EmbeddingError
 
 
 class EmbeddingClient:
-    """One shared SDK client keeps connections alive between requests instead of opening one per text."""
+    """Use as a context manager to close the shared connection pool after the last batch."""
 
     def __init__(self, config: EmbeddingConfig | None = None) -> None:
         from openai import OpenAI
@@ -72,4 +72,4 @@ class EmbeddingClient:
                 raise EmbeddingError("Embedding request returned an empty vector")
             return [float(value) for value in values]
         except (APIError, ValueError) as error:
-            raise EmbeddingError(str(error)) from error
+            raise EmbeddingError(redact_api_key(error, self._config.api_key)) from error

@@ -1,6 +1,6 @@
-"""The full-screen app: a tab per command, its form beside the focused option's help, and below them the command the form adds up to or the first reason it would be refused, and a last tab with the videos saved by earlier runs.
+"""Each command tab previews its arguments or the first validation error. The library tab reopens saved video results.
 
-The form shares the CLI's option checks; credentials, dependencies, and remote failures are checked when the command runs.
+Credentials, dependencies and remote failures are checked only when a command runs.
 """
 
 from __future__ import annotations
@@ -34,7 +34,7 @@ from textual.widgets._tabs import Underline
 
 from ...artifacts import artifact_root
 from ...search import resolve_request
-from ..commands import (
+from ..options import (
     DOWNLOAD_KIND_OPTIONS,
     PART_OPTIONS,
     any_of,

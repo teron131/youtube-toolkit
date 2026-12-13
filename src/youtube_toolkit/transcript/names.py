@@ -19,7 +19,7 @@ NAME = re.compile(
     r"|(?<=[^\s.!?] )[A-Z][a-z]+(?![A-Za-z0-9])"
     r"|(?<=[\u3000-\u30ff\u4e00-\u9fff\uff00-\uffef])[A-Z][a-z]+(?![A-Za-z0-9])"
 )
-# Links in a description carry video and channel IDs shaped like names, such as VRFfAeW30qE.
+# Exclude URLs before extracting names because IDs can resemble names. `https://youtu.be/VRFfAeW30qE` → one space.
 LINK = re.compile(r"https?://\S+")
 
 

@@ -15,11 +15,12 @@ import numpy as np
 from PIL import Image
 import pytest
 
-from youtube_toolkit import config, decisions, download, summary
+from youtube_toolkit import config, decisions, summary
 from youtube_toolkit.artifacts import Cached
 from youtube_toolkit.cli import commands, health, setup
 from youtube_toolkit.cli.__main__ import main
 from youtube_toolkit.cli.parser import build_parser
+from youtube_toolkit.download import frames as frame_downloads, media
 from youtube_toolkit.schemas import (
     TranscriptDocument,
     TranscriptRewrite,
@@ -938,8 +939,8 @@ def downloads(monkeypatch):
                 clip.write_bytes(b"clip")
             return clips
 
-    monkeypatch.setattr(download.shutil, "which", lambda _name: "ffmpeg")
-    monkeypatch.setattr(download, "frame_rate", lambda _path: 59.94)
+    monkeypatch.setattr(media.shutil, "which", lambda _name: "ffmpeg")
+    monkeypatch.setattr(media, "frame_rate", lambda _path: 59.94)
     monkeypatch.setattr(commands, "YtDlpClient", Client)
     return calls
 
@@ -1376,7 +1377,7 @@ def test_frames_at_given_times_download_together_and_come_back_when_present(
     earlier_bytes = earlier.read_bytes()
     monkeypatch.setattr(commands, "require_vision", lambda: None)
     monkeypatch.setattr(
-        download,
+        frame_downloads,
         "decode_frame",
         lambda _clip, timestamp, _ffmpeg, *, width, height: np.full(
             (height, width, 3), timestamp, dtype=np.uint8
@@ -1440,7 +1441,7 @@ def pieces_read(monkeypatch, downloads):
             if at is not None
         }
 
-    monkeypatch.setattr(download, "decode_frames_after", decode)
+    monkeypatch.setattr(frame_downloads, "decode_frames_after", decode)
     monkeypatch.setattr(
         commands.YtDlpClient,
         "picture_stream",
@@ -1522,7 +1523,7 @@ def test_frames_at_an_interval_are_fetched_again_only_once_missing_or_cropped(
 def test_an_interval_refused_partway_keeps_its_frames_and_is_finished_by_a_rerun(
     monkeypatch, capsys, tmp_path, pieces_read
 ) -> None:
-    monkeypatch.setattr(download, "sleep", lambda _seconds: None)
+    monkeypatch.setattr(frame_downloads, "sleep", lambda _seconds: None)
     readable = commands.YtDlpClient().picture_stream({}, height=360)
     refusing = Event()
     refusing.set()
@@ -1592,9 +1593,9 @@ def test_refused_pieces_are_tried_again_and_then_downloaded_as_clips(
     def decode_all(path, times, ffmpeg_path, **size):
         return {time: decode(path, time, ffmpeg_path, **size) for time in times}
 
-    monkeypatch.setattr(download, "decode_frames_after", decode_all)
-    monkeypatch.setattr(download, "decode_frame", decode)
-    monkeypatch.setattr(download, "sleep", lambda _seconds: None)
+    monkeypatch.setattr(frame_downloads, "decode_frames_after", decode_all)
+    monkeypatch.setattr(frame_downloads, "decode_frame", decode)
+    monkeypatch.setattr(frame_downloads, "sleep", lambda _seconds: None)
     monkeypatch.setattr(
         commands.YtDlpClient,
         "picture_stream",

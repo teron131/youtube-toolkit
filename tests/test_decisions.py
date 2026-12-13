@@ -112,6 +112,10 @@ def test_request_carries_typesafe_shape_and_reads_each_hosts_usage(
             "Images are not turned on.",
         ),
         ({"error": {"message": "Invalid model", "code": 400}}, "Invalid model"),
+        (
+            {"error": {"message": "Rejected key secret", "code": 400}},
+            "Rejected key [redacted]",
+        ),
     ],
 )
 def test_errors_carry_the_hosts_reason(monkeypatch, body, message) -> None:

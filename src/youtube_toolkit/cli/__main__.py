@@ -1,4 +1,4 @@
-"""CLI entrypoint: command results go to stdout, while progress lines and expected failures go to stderr, a failure as one line with exit status 1."""
+"""Print command results on stdout and progress on stderr. Partial failures still print results and exit with status 1."""
 
 from __future__ import annotations
 

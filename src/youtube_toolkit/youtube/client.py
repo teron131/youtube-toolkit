@@ -24,6 +24,7 @@ from ..identity import (
     normalize_youtube_url,
     require_matching_video_id,
     require_video_id,
+    video_url,
 )
 from .pieces import PieceStream, open_stream
 
@@ -32,13 +33,13 @@ SEARCH_SORT_PARAMS = {
     "popularity": "CAMSAhAB",  # videos only, most viewed first
 }
 STT_AUDIO_FORMAT_SELECTOR = "bestaudio[ext=m4a]/bestaudio[ext=mp4]/bestaudio[ext=aac]"
-# YouTube's sound comes at about 128 kbps AAC and its only other level is about 50 kbps, so the m4a stream is always the best that plays everywhere; plain bestaudio would take the Opus stream instead.
+# Prefer AAC for m4a downloads. The unrestricted bestaudio selector can choose Opus.
 DOWNLOAD_AUDIO_FORMAT = "bestaudio[ext=m4a]"
-# Video streams rank SDR first, since HDR footage looks washed out beside SDR in an edit unless it is tone-mapped, then by height and frame rate, then VP9 over other codecs, then by bits per second. VP9 runs smaller than H.264 for about the same picture and decodes faster than AV1; a size with no VP9, such as some 8K streams, falls to the next codec.
+# Prefer SDR to avoid washed-out HDR in edits without tone mapping. At equal height and frame rate, prefer VP9 for a balance of size and decoding cost.
 VIDEO_FORMAT_SORT = "+hdr,res,fps,vcodec:vp9,vbr"
 # ffmpeg cuts a range from one open-ended request, which YouTube throttles to about playback speed, so it asks in bounded requests of the size yt-dlp's own YouTube downloads use.
 RANGE_REQUEST_BYTES = 10 * 1024 * 1024
-# ffmpeg, which only ranges go through, copies a range from the keyframe before its start. An mp4 marks that lead-in to be skipped, while WebM, which VP9 without sound arrives in, plays it and so puts every frame seconds late.
+# MP4 can mark the keyframe lead-in as skipped. WebM can play that lead-in and shift all timestamps in a silent clip.
 SILENT_RANGE_CONTAINER = ("--downloader-args", "ffmpeg_o:-f mp4")
 # yt-dlp writes `SECTION_START PATH` for each clip it saves: `75 /DIR/75.mp4`.
 CLIP_PRINT_TEMPLATE = "after_move:%(section_start)s %(filepath)s"
@@ -57,7 +58,7 @@ FORBIDDEN_BACKOFF_SECONDS = 5.0
 BLOCK_SIGNS = ("not a bot", "rate-limited by YouTube", "captcha challenge")
 INCOMPLETE_RETRIES = 2
 INCOMPLETE_BACKOFF_SECONDS = 5.0
-# YouTube marks machine-translated caption tracks with a tlang query parameter.
+# A tlang query parameter marks a translated automatic caption track. `?lang=en&tlang=fr` → omit the track.
 TRANSLATED_TRACK_URL = re.compile(r"[?&]tlang=")
 # yt-dlp runs as a module of this interpreter, so the installed package version is the one used.
 YTDLP_COMMAND = (sys.executable, "-m", "yt_dlp", "--no-cache-dir")
@@ -96,7 +97,6 @@ def lookup_warning(failures: dict[str, Exception], *, attempted: int) -> str:
 
 
 def media_streams(height: int | None) -> list[str]:
-    """The kinds of stream in what `download_media` saves."""
     return ["audio"] if height is None else ["video", "audio"]
 
 
@@ -137,7 +137,7 @@ class YtDlpClient:
                         "--ignore-no-formats-error",
                     ]
                 ),
-                normalize_youtube_url(video_ref),
+                video_url(video_id),
             ],
             namespace="metadata",
             identifier=video_id,
@@ -522,7 +522,7 @@ def _video_format_arguments(height: int, *, sound: bool) -> list[str]:
 
 
 def _literal_template(path: Path) -> str:
-    """yt-dlp reads the output as a template, where a literal % is written %%."""
+    """Escape literal percent signs in yt-dlp output templates. `50%.mp4` → `50%%.mp4`."""
     return str(path).replace("%", "%%")
 
 

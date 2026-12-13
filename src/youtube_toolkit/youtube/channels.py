@@ -1,4 +1,4 @@
-"""Channel upload listings, optionally limited to a window of recent days."""
+"""List the newest channel uploads or expand the listing until it covers a requested date window."""
 
 from __future__ import annotations
 
@@ -35,9 +35,9 @@ def fetch_channel_videos(
     options: ChannelOptions,
     client: ChannelVideosClient | None = None,
 ) -> dict[str, Any]:
-    """A day window keeps only videos uploaded inside it, each given its upload date, and leaves out videos whose metadata cannot be fetched, with their number and the first reason under `warnings`; when every fetch fails, it raises.
+    """A day window fetches dates in concurrent batches until one crosses the cutoff or returns no dates.
 
-    Flat listings omit upload dates, so a day window costs one metadata request per video, made newest first in concurrent batches until a batch reaches an older video or dates none.
+    Skip undated entries and report metadata failures under `warnings`. If every lookup fails, raise instead of returning an empty listing.
     """
     client = client or YtDlpClient()
     validate_channel_options(options)
@@ -83,6 +83,7 @@ def fetch_channel_videos(
         failures |= batch_failures
         if not batch_dates or min(batch_dates.values()) < cutoff_date:
             break
+    # Match yt-dlp's compact date format in returned listings. 2026-06-30 → `20260630`.
     listing["entries"] = [
         {**entry, "upload_date": upload_date.strftime("%Y%m%d")}
         for entry in listing.get("entries") or []

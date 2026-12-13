@@ -27,20 +27,23 @@ def make_frame(timestamp: float, *, value: int = 80) -> frame_selection.DecodedF
 
 
 def test_timestamp_footer_preserves_frame_and_renders_text() -> None:
-    frame = np.full(
-        (frame_selection.CANDIDATE_HEIGHT, frame_selection.CANDIDATE_WIDTH, 3),
-        127,
-        dtype=np.uint8,
+    frame = make_frame(754.0, value=127)
+    page = collages.render_page(
+        [frame],
+        rows=1,
+        columns=1,
+        frame_size=(frame_selection.CANDIDATE_WIDTH, frame_selection.CANDIDATE_HEIGHT),
+        timestamp_annotation=True,
     )
-
-    timestamped = collages.add_timestamp_footer(frame, 754.0)
+    padding = collages.COLLAGE_PADDING
+    timestamped = np.asarray(page)[padding:-padding, padding:-padding]
 
     assert timestamped.shape == (
         frame_selection.CANDIDATE_HEIGHT + collages.TIMESTAMP_FOOTER_HEIGHT,
         frame_selection.CANDIDATE_WIDTH,
         3,
     )
-    assert np.array_equal(timestamped[: frame_selection.CANDIDATE_HEIGHT], frame)
+    assert np.array_equal(timestamped[: frame_selection.CANDIDATE_HEIGHT], frame.image)
     text_color = np.array((211, 216, 224), dtype=np.uint8)
     assert np.any(
         np.all(timestamped[frame_selection.CANDIDATE_HEIGHT :] == text_color, axis=2)

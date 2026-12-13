@@ -30,7 +30,7 @@ _RETRYABLE_HTTP_STATUS_CODES = frozenset({408, 425, 429, 500, 502, 503, 504})
 _SLOT_POLL_SECONDS = 0.25
 # Taken by the first thread to wait and never released, so a process prints the wait notice once however many of its threads queue together.
 _wait_noticed = threading.Lock()
-# Starts every stderr line the CLI prints apart from errors, yt-dlp's own download progress included.
+# The CLI and yt-dlp share this prefix for progress lines.
 PROGRESS_PREFIX = "youtube: "
 
 logger = logging.getLogger(__name__)
@@ -89,6 +89,12 @@ def _origin(url: str) -> tuple[str, str | None, int | None]:
 def provider_opener() -> urllib.request.OpenerDirector:
     """Follow urllib's redirects without forwarding provider headers to a different scheme, host, or port."""
     return urllib.request.build_opener(_ProviderRedirects)
+
+
+def redact_api_key(detail: object, api_key: str) -> str:
+    """Mask exact occurrences of a full API key before showing or saving provider error text."""
+    message = str(detail)
+    return message.replace(api_key, "[redacted]") if api_key else message
 
 
 def retry_transient[Result](
@@ -150,7 +156,7 @@ def collect_concurrently[JobKey, Job, Result](
     *,
     max_workers: int,
 ) -> tuple[dict[JobKey, Result], dict[JobKey, Exception]]:
-    """Both dicts are in completion order, not job order."""
+    """Return successes and exceptions separately, each in completion order. Reassemble by key when input order matters."""
     if max_workers <= 0:
         raise ValueError("concurrent worker count must be greater than 0")
     if not jobs:
@@ -180,7 +186,7 @@ def machine_slot(pool: str, *, slots: int) -> Generator[None]:
 
     Slots are OS file locks, which a killed process releases, so nothing goes stale. They live in the temporary directory because agent sandboxes that refuse writes elsewhere in the home folder allow it there; a sandbox that sets its own, such as Claude Code's, has a pool of its own.
     """
-    # Imported on first use, since loading filelock adds tens of milliseconds to every command's startup and help, doctor, and setup never take a slot.
+    # Commands such as help and setup never take a slot.
     from filelock import FileLock
 
     # Linux shares one temporary directory among users, so each uid gets its own pool, by number since a container user may have no name; Windows already gives each user a temporary directory.

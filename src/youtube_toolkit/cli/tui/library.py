@@ -1,15 +1,9 @@
-"""The videos that earlier runs in the working directory saved, read from their folders, as a list whose rows open a video's saved results.
-
-Search and channel lists are not saved as results, and downloads are saved outside the video folders, so neither is here.
-"""
+"""List saved results by video, newest first. Search results, channel listings and downloads live outside these video folders."""
 
 from __future__ import annotations
 
-from dataclasses import dataclass
-from datetime import UTC, datetime
-import json
 from pathlib import Path
-from typing import Any, ClassVar
+from typing import ClassVar
 
 from textual import on
 from textual.app import ComposeResult
@@ -19,9 +13,15 @@ from textual.screen import Screen
 from textual.widgets import Footer, OptionList, Static
 from textual.widgets.option_list import Option
 
-from ...artifacts import directory_video_id, saved_video_directories
+from ...artifacts import read_json
+from ...video_files import (
+    SavedVideo,
+    VideoFiles,
+    collage_pages,
+    saved_at,
+    saved_videos,
+)
 from .outputs import (
-    VIDEO_URL,
     Entry,
     FileEntry,
     JsonEntry,
@@ -29,28 +29,6 @@ from .outputs import (
     VideoEntry,
     entry_label,
 )
-from .pages import JsonPart
-
-
-@dataclass(frozen=True, slots=True)
-class SavedVideo:
-    title: str
-    folder: Path
-    parts: list[str]
-    saved_at: datetime
-
-    @property
-    def url(self) -> str:
-        return VIDEO_URL.format(directory_video_id(self.folder))
-
-    def entries(self) -> list[Entry]:
-        return [
-            *_transcript_entries(self.folder),
-            *_summary_entries(self.folder),
-            *_vision_entries(self.folder),
-            *_json_entries(self.folder),
-            VideoEntry(entry_label("video", "take to the video form"), self.url),
-        ]
 
 
 class LibraryList(OptionList):
@@ -87,7 +65,18 @@ class LibraryScreen(Screen[str | None]):
 
     def compose(self) -> ComposeResult:
         yield Static(Content(self.video.title), id="heading")
-        yield OutputView(self.video.entries())
+        files = self.video.files
+        yield OutputView(
+            [
+                *_transcript_entries(files),
+                *_summary_entries(files),
+                *_vision_entries(files),
+                *_json_entries(files),
+                VideoEntry(
+                    entry_label("video", "take to the video form"), self.video.url
+                ),
+            ]
+        )
         yield Footer()
 
     def action_back(self) -> None:
@@ -98,51 +87,11 @@ class LibraryScreen(Screen[str | None]):
         self.dismiss(event.url)
 
 
-def saved_videos() -> list[SavedVideo]:
-    """Latest first, leaving out folders without a part to show."""
-    videos = []
-    for folder in saved_video_directories():
-        parts = {
-            "transcript": list(folder.glob("transcripts/*.md")),
-            "summary": list(folder.glob("summaries/*.md")),
-            "vision": list(folder.glob("vision/*/picks.json")),
-            "comments": list(folder.glob("comments.json")),
-            "metadata": list(folder.glob("metadata.json")),
-        }
-        paths = [path for found in parts.values() for path in found]
-        if paths:
-            videos.append(
-                SavedVideo(
-                    _title(folder),
-                    folder,
-                    [name for name, found in parts.items() if found],
-                    max(_saved_at(path) for path in paths),
-                )
-            )
-    return sorted(videos, key=lambda video: video.saved_at, reverse=True)
-
-
-def _title(folder: Path) -> str:
-    """The folder name has lost the title's punctuation, so it comes last."""
-    for name in ("metadata.json", "comments.json"):
-        path = folder / name
-        if path.is_file() and (title := _load(path)["title"]):
-            return title
-    for path in folder.glob("transcripts/*.json"):
-        if title := _load(path)["data"]["metadata"]["title"]:
-            return title
-    title = folder.name.removesuffix(directory_video_id(folder))
-    return title.replace("_", " ").strip() or folder.name
-
-
-def _transcript_entries(folder: Path) -> list[Entry]:
+def _transcript_entries(files: VideoFiles) -> list[Entry]:
     entries: list[Entry] = []
-    for path in sorted(folder.glob("transcripts/*.md")):
-        timed = path.name.endswith(".timed.md")
-        # Both reading copies, `STEM.md` and `STEM.timed.md`, come from `STEM.json`.
-        stem = path.name.removesuffix(".md").removesuffix(".timed")
-        source = path.with_name(f"{stem}.json")
-        saved = _load(source)
+    for path in files.transcript_copies():
+        source, timed = files.reading_copy_source(path)
+        saved = read_json(source)
         key, data = saved["key"], saved["data"]
         rewrite = data["rewrite"]
         names = []
@@ -164,11 +113,11 @@ def _transcript_entries(folder: Path) -> list[Entry]:
     return entries
 
 
-def _summary_entries(folder: Path) -> list[Entry]:
+def _summary_entries(files: VideoFiles) -> list[Entry]:
     entries: list[Entry] = []
-    for path in sorted(folder.glob("summaries/*.md")):
-        source = path.with_suffix(".json")
-        key = _load(source)["key"]
+    for path in files.summary_copies():
+        source, _ = files.reading_copy_source(path)
+        key = read_json(source)["key"]
         language = key["language"]
         what = "original language" if language is None else f"in {language}"
         entries.append(
@@ -177,10 +126,10 @@ def _summary_entries(folder: Path) -> list[Entry]:
     return entries
 
 
-def _vision_entries(folder: Path) -> list[Entry]:
+def _vision_entries(files: VideoFiles) -> list[Entry]:
     entries: list[Entry] = []
-    for path in sorted(folder.glob("vision/*/picks.json")):
-        saved = _load(path)
+    for path in files.picks():
+        saved = read_json(path)
         data = saved["data"]
         facts = [f"picked by {data['selection_mode']}", _saved(path)]
         entries.append(
@@ -193,21 +142,16 @@ def _vision_entries(folder: Path) -> list[Entry]:
         )
         entries += [
             _file_entry("vision", f"{page.parent.name} {page.stem}", page, facts)
-            for page in sorted(path.parent.glob("collages/*/*.jpg"))
+            for page in collage_pages(path)
         ]
     return entries
 
 
-def _json_entries(folder: Path) -> list[Entry]:
-    parts: tuple[JsonPart, ...] = ("comments", "metadata")
-    entries: list[Entry] = []
-    for part in parts:
-        path = folder / f"{part}.json"
-        if path.is_file():
-            entries.append(
-                JsonEntry(entry_label(part, path.name), path, _saved(path), part)
-            )
-    return entries
+def _json_entries(files: VideoFiles) -> list[Entry]:
+    return [
+        JsonEntry(entry_label(part, path.name), path, _saved(path), part)
+        for part, path in files.documents()
+    ]
 
 
 def _file_entry(part: str, what: str, path: Path, facts: list[str]) -> FileEntry:
@@ -215,18 +159,9 @@ def _file_entry(part: str, what: str, path: Path, facts: list[str]) -> FileEntry
 
 
 def _saved(path: Path) -> str:
-    return f"saved {_saved_at(path).date().isoformat()}"
-
-
-def _saved_at(path: Path) -> datetime:
-    """In local time."""
-    return datetime.fromtimestamp(path.stat().st_mtime, UTC).astimezone()
+    return f"saved {saved_at(path).date().isoformat()}"
 
 
 def _row(video: SavedVideo) -> Content:
     facts = f"{video.saved_at.date().isoformat()}  {' · '.join(video.parts)}"
     return Content.assemble((video.title, "bold"), "\n", (facts, "dim"))
-
-
-def _load(path: Path) -> dict[str, Any]:
-    return json.loads(path.read_text(encoding="utf-8"))

@@ -1,8 +1,4 @@
-"""Local speech-to-text through the Hugging Face transformers ASR pipeline, for any model ID in STT_LOCAL_MODEL.
-
-A model that is not on this machine yet is downloaded the first time it is needed.
-The heavy libraries are imported inside the functions that need them, so commands that never transcribe locally do not load them.
-"""
+"""Local speech recognition with a Hugging Face ASR pipeline. Model libraries load on demand and uncached models download on first use."""
 
 from __future__ import annotations
 
@@ -63,10 +59,7 @@ def check_local_stt() -> dict[str, Any]:
 
 
 def transcribe_locally(audio_path: Path) -> SpeechTranscription:
-    """Each piece becomes one timed segment, so timing is only as fine as the pieces, which works for any model without word timestamps.
-
-    The language is left for the model to work out, so the result carries none.
-    """
+    """Each nonempty piece contributes one segment timed from its sample offsets. The result has no detected language."""
     step("transcribing the sound locally with %s", local_stt_model())
     pieces = split_at_quiet_points(decode_audio(audio_path))
     recognizer = load_recognizer()
@@ -96,7 +89,7 @@ def transcribe_locally(audio_path: Path) -> SpeechTranscription:
 
 
 def load_recognizer() -> Any:
-    """A configured model that cannot be loaded falls back to the default with a warning, so a mistyped or unsuitable STT_LOCAL_MODEL still produces a transcript."""
+    """An OSError or ValueError loading the configured model triggers one attempt with the default and a warning."""
     model = local_stt_model()
     try:
         return _build_recognizer(model)
@@ -126,14 +119,12 @@ def _build_recognizer(model: str) -> Any:
     )
 
 
-def split_at_quiet_points(
-    samples: np.ndarray, *, max_seconds: int = MAX_PIECE_SECONDS
-) -> list[np.ndarray]:
-    """Each cut lands on the quietest tenth of a second in the last CUT_SEARCH_SECONDS before the limit, usually a pause between sentences, so words are not split.
+def split_at_quiet_points(samples: np.ndarray) -> list[np.ndarray]:
+    """Cut at the middle of the quietest tenth of a second in the final search window before the piece limit. This favours pauses but can still split a word.
 
-    Pieces do not overlap, so their transcripts join without any merging.
+    Consecutive pieces cover every sample exactly once.
     """
-    limit = max_seconds * SAMPLE_RATE
+    limit = MAX_PIECE_SECONDS * SAMPLE_RATE
     search_window = CUT_SEARCH_SECONDS * SAMPLE_RATE
     frame = SAMPLE_RATE // 10
     pieces: list[np.ndarray] = []

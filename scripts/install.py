@@ -28,6 +28,7 @@ def built_wheel_path() -> Path:
     project = tomllib.loads((REPO_ROOT / "pyproject.toml").read_text(encoding="utf-8"))[
         "project"
     ]
+    # Wheel names use underscores for distribution separators. `youtube-toolkit` → `youtube_toolkit`.
     distribution = str(project["name"]).replace("-", "_")
     version = str(project["version"])
     return REPO_ROOT / "dist" / f"{distribution}-{version}-py3-none-any.whl"

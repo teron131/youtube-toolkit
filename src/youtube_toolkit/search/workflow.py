@@ -6,12 +6,11 @@ Native relevance keeps YouTube's order, while recency and popularity sort locall
 from __future__ import annotations
 
 from collections import Counter
-from functools import partial
 import logging
 from typing import Any
 
 from ..execution import collect_concurrently, step
-from ..schemas import normalize_upload_date
+from ..schemas import normalize_upload_date, without_media_tracks
 from ..youtube import MAX_CONCURRENT_METADATA_FETCHES, YtDlpClient, lookup_warning
 from .candidates import (
     ChunkResult,
@@ -36,9 +35,7 @@ def search_videos(request: SearchRequest) -> list[VideoResult] | list[ChunkResul
     resolved = resolve_request(request)
 
     collected = dedupe_candidates(collect_candidates(resolved))
-    candidates = filter_candidates(collected, resolved)
-    _report_failed_lookups(collected, passing=len(candidates))
-    _report_left_out(collected, resolved)
+    candidates = _filter_and_report(collected, resolved)
     if request.mode == "semantic":
         from .semantic import search_transcripts
 
@@ -58,7 +55,7 @@ def search_videos(request: SearchRequest) -> list[VideoResult] | list[ChunkResul
 
 
 def collect_candidates(resolved: ResolvedRequest) -> list[dict[str, Any]]:
-    """Channel listings come longer under an upload-date filter because it discards candidates afterwards, while YouTube search applies the dates itself."""
+    """Fetch extra channel uploads when a local date filter can discard them. Global searches send the date bounds to YouTube."""
     request = resolved.request
     fields = required_fields(resolved)
     if not request.channels:
@@ -121,12 +118,11 @@ def hydrate_candidates(
     newest_first: bool = False,
     wanted: int | None = None,
 ) -> list[dict[str, Any]]:
-    """Flat listings can omit fields, so unknown values pass a lenient prefilter and only survivors missing a needed field are fetched.
+    """Fetch missing fields only for candidates that pass the preliminary filter with unknown values allowed.
 
-    A newest-first listing under an upload cutoff is fetched in batches that stop at the first video older than the cutoff, and with `wanted`, batches stop once that many candidates pass the filters; candidates after the stop are dropped.
-    Candidates that the prefilter leaves out come last, only to be counted.
-    Failed fetches leave candidates unhydrated for the strict filter to judge, with the error under "lookup_error".
-    Hydrated candidates keep the raw response under "metadata" for later stages to reuse; it is fetched without stream addresses, so it is unfit for downloads.
+    A newest-first listing stops after a batch crosses the upload cutoff. A requested count stops lookups after enough candidates pass.
+    Preliminary rejects come last for reporting. Failed lookups carry `lookup_error` into strict filtering.
+    Semantic results retain the complete lookup for caption retrieval.
     """
     survivors = filter_candidates(candidates, resolved, allow_missing=True)
     stop_before = resolved.upload_cutoff if newest_first else None
@@ -139,6 +135,15 @@ def hydrate_candidates(
     if lookups:
         step("looking up %d of %d videos found", lookups, len(candidates))
     client = YtDlpClient()
+
+    def lookup(video_id: str) -> dict[str, Any]:
+        metadata = client.metadata(video_id, streams=False)
+        return (
+            metadata
+            if resolved.request.mode == "semantic"
+            else without_media_tracks(metadata)
+        )
+
     hydrated: list[dict[str, Any]] = []
     passing = 0
     for start in range(0, len(survivors), max(batch_size, 1)):
@@ -149,7 +154,7 @@ def hydrate_candidates(
                 for candidate in batch
                 if _missing(candidate, fields)
             },
-            partial(client.metadata, streams=False),
+            lookup,
             max_workers=MAX_CONCURRENT_METADATA_FETCHES,
         )
         for candidate in batch:
@@ -190,14 +195,20 @@ def hydrate_candidates(
     ]
 
 
-def _report_left_out(
+def _filter_and_report(
     collected: list[dict[str, Any]], resolved: ResolvedRequest
-) -> None:
-    reasons = Counter(
-        "whose lookup failed" if "lookup_error" in candidate else reason
-        for candidate in collected
-        if (reason := left_out_reason(candidate, resolved)) is not None
-    )
+) -> list[dict[str, Any]]:
+    kept = []
+    reasons: Counter[str] = Counter()
+    for candidate in collected:
+        reason = left_out_reason(candidate, resolved)
+        if reason is None:
+            kept.append(candidate)
+        elif "lookup_error" in candidate:
+            reasons["whose lookup failed"] += 1
+        else:
+            reasons[reason] += 1
+    _report_failed_lookups(collected, passing=len(kept))
     if reasons:
         step(
             "left out %d of %d videos: %s",
@@ -205,6 +216,7 @@ def _report_left_out(
             len(collected),
             ", ".join(f"{count} {reason}" for reason, count in reasons.most_common()),
         )
+    return kept
 
 
 def _report_failed_lookups(collected: list[dict[str, Any]], *, passing: int) -> None:

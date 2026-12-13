@@ -1,4 +1,4 @@
-"""Speech-to-text for videos without captions: cloud providers and local Hugging Face ASR models."""
+"""Cloud and local speech recognition for forced transcription and caption fallback, with a test tone for checking each route."""
 
 from .cloud import (
     PROVIDERS,

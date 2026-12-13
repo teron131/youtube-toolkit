@@ -1,4 +1,4 @@
-"""The interactive terminal front end of the `youtube` command: forms drawn from its parser, runs as child processes, their results to read or open, and a library of what earlier runs saved."""
+"""The interactive terminal builds forms from the CLI parser and runs commands in child processes. The library reopens saved video results."""
 
 from .app import run_tui
 

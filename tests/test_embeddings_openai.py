@@ -18,18 +18,11 @@ from youtube_toolkit.search.semantic import split_transcript_chunks
 
 
 def test_split_transcript_chunks_uses_overlap() -> None:
-    chunks = split_transcript_chunks(
-        "abcdefghijklmnopqrstuvwxyz",
-        chunk_chars=10,
-        overlap_chars=3,
-    )
+    first, second, third, tail = "a" * 1000, "b" * 1000, "c" * 1000, "d" * 300
 
-    assert chunks == [
-        "abcdefghij",
-        "hijklmnopq",
-        "opqrstuvwx",
-        "vwxyz",
-    ]
+    chunks = split_transcript_chunks(first + second + third + tail)
+
+    assert chunks == [first + "b" * 200, second + "c" * 200, third + "d" * 200, tail]
 
 
 def test_embedding_client_uses_config_and_one_sdk_client(monkeypatch) -> None:

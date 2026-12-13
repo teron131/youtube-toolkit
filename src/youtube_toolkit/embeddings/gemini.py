@@ -1,10 +1,11 @@
-"""Gemini embeddings for vision's JPEG frames and transcript texts."""
+"""Batch JPEGs and passages for Gemini vision ranking, restoring duplicate inputs and their original order in the result."""
 
 from __future__ import annotations
 
 import base64
 from dataclasses import dataclass
 import http.client
+from io import BytesIO
 import json
 from pathlib import Path
 import re
@@ -14,7 +15,8 @@ import urllib.request
 
 from ..config import GEMINI_EMBEDDING_MODEL
 from ..execution import collect_concurrently, provider_opener, retry_transient
-from .results import EmbeddingError, EmbeddingResult, EmbeddingUsage, sum_reported
+from ..usage_utils import sum_reported
+from .results import EmbeddingError, EmbeddingResult, EmbeddingUsage
 
 if TYPE_CHECKING:
     import numpy as np
@@ -89,28 +91,9 @@ class GeminiEmbeddingClient:
         )
 
     def _embed_batch(self, inputs: list[bytes | str]) -> _BatchResult:
-        requests = []
-        for content in inputs:
-            part = (
-                {
-                    "inlineData": {
-                        "mimeType": "image/jpeg",
-                        "data": base64.b64encode(content).decode("ascii"),
-                    }
-                }
-                if isinstance(content, bytes)
-                else {"text": content}
-            )
-            requests.append(
-                {
-                    "model": f"models/{GEMINI_EMBEDDING_MODEL}",
-                    "content": {"parts": [part]},
-                    "outputDimensionality": DIMENSIONS,
-                }
-            )
         request = urllib.request.Request(  # noqa: S310 -- Fixed HTTPS Gemini endpoint.
             ENDPOINT,
-            data=json.dumps({"requests": requests}).encode("utf-8"),
+            data=_batch_body(inputs),
             headers={
                 "x-goog-api-key": self._api_key,
                 "Content-Type": "application/json",
@@ -154,8 +137,35 @@ class GeminiEmbeddingClient:
         return _parse_response(payload, inputs)
 
 
+def _batch_body(inputs: list[bytes | str]) -> bytes:
+    """Encode one JSON fragment at a time so a batch of JPEGs never needs a second whole body as text."""
+    requests = []
+    for content in inputs:
+        part = (
+            {
+                "inlineData": {
+                    "mimeType": "image/jpeg",
+                    "data": base64.b64encode(content).decode("ascii"),
+                }
+            }
+            if isinstance(content, bytes)
+            else {"text": content}
+        )
+        requests.append(
+            {
+                "model": f"models/{GEMINI_EMBEDDING_MODEL}",
+                "content": {"parts": [part]},
+                "outputDimensionality": DIMENSIONS,
+            }
+        )
+    body = BytesIO()
+    for fragment in json.JSONEncoder().iterencode({"requests": requests}):
+        body.write(fragment.encode("utf-8"))
+    return body.getvalue()
+
+
 def _error_reason(error: urllib.error.HTTPError) -> str | None:
-    """Return Google's reason code, such as API_KEY_INVALID, never the message text, which can quote request content."""
+    """Error messages can quote request content. Accept only an uppercase reason code or status, such as `API_KEY_INVALID`."""
     try:
         payload = json.loads(error.read())
     except (OSError, ValueError):

@@ -1,7 +1,4 @@
-"""What a finished run made, or earlier runs saved for one video, listed beside a preview of the highlighted item: Markdown rendered, JSON as a page to read, an image as a thumbnail, or a video's facts.
-
-Every item can be copied, JSON also as it is, or opened in its own app or Quick Look, by key or by the buttons above its preview, under a link that opens its folder in Finder; a video's link and buttons open it on YouTube instead, and choosing it takes it into the video form.
-"""
+"""Preview the highlighted result from a command or the library. Files can be opened or copied, while choosing a video fills the video form."""
 
 from __future__ import annotations
 
@@ -27,6 +24,7 @@ from textual.widgets import (
     Static,
 )
 
+from ...identity import video_url
 from . import desktop
 from .comments import CommentList
 from .pages import CommentsPage, JsonPart, read_page
@@ -38,15 +36,14 @@ except ImportError:
     Image = None
 
 IMAGE_SUFFIXES = frozenset({".jpg", ".jpeg", ".png"})
-VIDEO_URL = "https://www.youtube.com/watch?v={}"
 SNIPPET_LENGTH = 70
-# The longest part name, "transcript", and a space, so the file names after it line up.
+# Align names one space past the longest part, transcript. (`video`, `NAME`) → `video      NAME`.
 PART_COLUMN = 11
 
 
 @dataclass(frozen=True, slots=True)
 class FileEntry:
-    """`facts` are a few about the file, such as its length or when it was saved, shown under the link to its folder."""
+    """File details appear beneath the folder link."""
 
     label: str
     path: Path
@@ -273,7 +270,7 @@ def entry_label(part: str, name: str) -> str:
 
 
 def warnings(payload: Any) -> list[str]:
-    """A video's parts, degraded search results, and a channel listing itself carry `warnings`, and one of several videos that failed an `error`; nothing else does."""
+    """Collect warnings from results and their parts, including errors on individual video and CSV rows."""
     found = []
     for item in payload if isinstance(payload, list) else [payload]:
         if "error" in item:
@@ -285,6 +282,7 @@ def warnings(payload: Any) -> list[str]:
 
 
 def clock(seconds: float) -> str:
+    # Drop fractional seconds and omit zero hours. 65.9 → `1:05`.
     minutes, second = divmod(int(seconds), 60)
     hours, minute = divmod(minutes, 60)
     return f"{hours}:{minute:02}:{second:02}" if hours else f"{minute}:{second:02}"
@@ -313,7 +311,6 @@ def _page_widget(entry: JsonEntry) -> Widget:
 
 
 def _result_entries(result: dict[str, Any]) -> list[Entry]:
-    """One of several videos: the video itself, then its parts."""
     parts = {
         name: part for name, part in result.items() if name not in ("url", "error")
     }
@@ -384,9 +381,7 @@ def _video_entry(video_id: str, title: str | None, facts: dict[str, Any]) -> Vid
         None if duration is None else clock(duration),
         None if views is None else f"{_count(views)} views",
     ]
-    return VideoEntry(
-        "  ·  ".join(part for part in parts if part), VIDEO_URL.format(video_id)
-    )
+    return VideoEntry("  ·  ".join(part for part in parts if part), video_url(video_id))
 
 
 def _count(number: int) -> str:

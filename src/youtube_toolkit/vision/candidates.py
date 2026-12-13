@@ -1,4 +1,4 @@
-"""Collect a video's candidate frames on disk, each a keyframe or a sample that no look-alike neighbour outshines, leaving out near-blank frames, near-duplicates, and cross-fades, and select frames from them, either in a ranked order or spread over equal time slots."""
+"""Store candidate frames as JPEGs and load the selections made by a ranking or by time slots. Distinct sampling filters near-blank views, near-duplicates and fades."""
 
 from __future__ import annotations
 
@@ -55,6 +55,10 @@ class DecodedFrame:
         }
 
 
+# A selected frame with its relevance record, which is None when time slots chose it.
+type Pick = tuple[DecodedFrame, dict[str, Any] | None]
+
+
 @dataclass(frozen=True, slots=True)
 class StoredFrame:
     timestamp_seconds: float
@@ -78,10 +82,9 @@ def collect_candidates(
     excluded_intervals: list[tuple[float, float]],
     distinct: bool,
 ) -> list[StoredFrame]:
-    """Write candidate frames of video_path, which holds `duration` seconds of the video from `start`, to directory as JPEGs timed in the video, skipping excluded intervals.
+    """Write candidates as JPEGs with timestamps relative to the original video. The input clip starts at `start` seconds and spans `duration` seconds.
 
-    distinct takes samples through the video, each giving way to a neighbour that shows the same view with more drawn, which catches an animation, drawing, or page as it finishes and a moving shot where it is sharp, and skips near-blank frames and cross-fades and, of near-duplicates within DUPLICATE_LOOKBACK_SECONDS, keeps the one with more drawn; it decodes every frame to find them.
-    Otherwise every keyframe is kept as it is, decoded alone.
+    With `distinct`, decode the full clip and favour the more complete of similar views. Otherwise decode keyframes alone. Both routes skip excluded intervals.
     """
     step("reading the video's frames" if distinct else "reading the video's keyframes")
     directory.mkdir(parents=True, exist_ok=True)
@@ -156,6 +159,7 @@ def collect_candidates(
 
 
 def store_frame(directory: Path, frame: DecodedFrame) -> StoredFrame:
+    # Keep milliseconds in a zero-padded field for chronological sorting. 17.5 seconds → frame-000017500.jpg.
     path = directory / f"frame-{round(frame.timestamp_seconds * 1000):09d}.jpg"
     save_frame(frame.image, path)
     return StoredFrame(frame.timestamp_seconds, path, frame.visual_scores)
@@ -173,9 +177,9 @@ def select_slot_frames(
     max_frames: int,
     min_gap_seconds: float,
 ) -> list[DecodedFrame]:
-    """Split the `duration` seconds from `start` into equal slots of at least SLOT_SECONDS, never more than max_frames, and take the candidate nearest each slot's middle.
+    """Take the candidate nearest the middle of each equal time slot. Round the slot count up from duration divided by SLOT_SECONDS and cap it at max_frames.
 
-    A slot yields nothing when it has no candidates, when its pick falls within min_gap_seconds of the previous pick, or when its pick looks like any earlier pick, so static stretches and screens that return give fewer frames.
+    Empty slots, near-duplicates and picks too close to the previous selection leave gaps.
     """
     count = min(max_frames, math.ceil(duration / SLOT_SECONDS))
     width = duration / count

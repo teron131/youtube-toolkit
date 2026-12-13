@@ -14,6 +14,7 @@ from openai.types.shared import ReasoningEffort
 from pydantic import BaseModel, ValidationError
 
 from .config import LLMConfig
+from .execution import redact_api_key
 
 REQUEST_TIMEOUT_SECONDS = 120
 
@@ -23,7 +24,7 @@ class CutReplyError(RuntimeError):
 
 
 class ChatModel:
-    """Settings left as None are not sent, so the host's defaults apply. Sync calls from any thread share one connection pool, closed when the model is garbage-collected; async calls must all run on one event loop, since the async pool binds to the first."""
+    """Unset generation options use the host defaults. Sync calls can share a pool across threads, while async calls must share the event loop the pool first used."""
 
     def __init__(
         self,
@@ -32,8 +33,7 @@ class ChatModel:
         reasoning_effort: ReasoningEffort = None,
         temperature: float | None = None,
     ) -> None:
-        self._model = config.model
-        self._host = config.host
+        self._config = config
         self._reasoning_effort = omit if reasoning_effort is None else reasoning_effort
         self._temperature = omit if temperature is None else temperature
         self._client = OpenAI(
@@ -62,13 +62,16 @@ class ChatModel:
         *,
         schema: type[BaseModel] | None = None,
     ) -> str | BaseModel:
-        """The reply text, empty when the model sends none, or with `schema`, the reply as that Pydantic model through structured outputs; a request that still fails after the SDK's retries, or a reply that does not fit `schema`, raises RuntimeError, and a text reply stopped before its end raises CutReplyError."""
+        """A text reply can be empty. A length or content filter cutoff raises CutReplyError.
+
+        With `schema`, the reply must parse as that model. Request and structured reply failures raise RuntimeError.
+        """
         messages = _messages(system, user)
         try:
             if schema is not None:
                 return _parsed(
                     self._client.chat.completions.parse(
-                        model=self._model,
+                        model=self._config.model,
                         messages=messages,
                         reasoning_effort=self._reasoning_effort,
                         temperature=self._temperature,
@@ -76,13 +79,13 @@ class ChatModel:
                     )
                 )
             response = self._client.chat.completions.create(
-                model=self._model,
+                model=self._config.model,
                 messages=messages,
                 reasoning_effort=self._reasoning_effort,
                 temperature=self._temperature,
             )
         except (OpenAIError, ValidationError) as error:
-            raise RuntimeError(f"{self._host} chat request failed: {error}") from error
+            raise self._request_error(error) from error
         return _reply(response)
 
     @overload
@@ -104,7 +107,7 @@ class ChatModel:
             if schema is not None:
                 return _parsed(
                     await self._async_client.chat.completions.parse(
-                        model=self._model,
+                        model=self._config.model,
                         messages=messages,
                         reasoning_effort=self._reasoning_effort,
                         temperature=self._temperature,
@@ -112,14 +115,18 @@ class ChatModel:
                     )
                 )
             response = await self._async_client.chat.completions.create(
-                model=self._model,
+                model=self._config.model,
                 messages=messages,
                 reasoning_effort=self._reasoning_effort,
                 temperature=self._temperature,
             )
         except (OpenAIError, ValidationError) as error:
-            raise RuntimeError(f"{self._host} chat request failed: {error}") from error
+            raise self._request_error(error) from error
         return _reply(response)
+
+    def _request_error(self, error: Exception) -> RuntimeError:
+        reason = redact_api_key(error, self._config.api_key)
+        return RuntimeError(f"{self._config.host} chat request failed: {reason}")
 
 
 def _messages(system: str, user: str) -> list[ChatCompletionMessageParam]:

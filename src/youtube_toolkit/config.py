@@ -60,7 +60,7 @@ DEFAULT_DECISION_BASE_URL = "https://ai-gateway.vercel.sh/typesafe"
 DEFAULT_DECISION_MODEL = "perplexity/pplx-decider-flash-v1.3"
 DEFAULT_LLM_BASE_URL = "https://ai-gateway.vercel.sh/v1"
 DEFAULT_LLM_MODEL = "openai/gpt-6-luna"
-# Real keys never look like a variable name.
+# Real keys never look like a variable name, so an API key setting whose value is one, as in `LLM_API_KEY=NAME_KEY`, reads that variable instead.
 KEY_REFERENCE = re.compile(r"[A-Z_][A-Z0-9_]*_KEY")
 
 
@@ -299,6 +299,7 @@ def read_config() -> dict[str, str]:
     try:
         with path.open(encoding="utf-8") as stream:
             for binding in parse_stream(stream):
+                # Only shell-style ASCII identifiers are setting names, so a line such as `NAME-WITH-DASH=VALUE` is a configuration error.
                 if binding.error or (
                     binding.key is not None
                     and not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", binding.key)

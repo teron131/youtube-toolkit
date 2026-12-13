@@ -33,10 +33,13 @@ TITLE_PREFILTER_MAX = 60
 
 @dataclass(frozen=True, slots=True)
 class PreparedChunk:
-    video_id: str
     chunk_index: int
     text: str
     candidate: dict[str, Any]
+
+    @property
+    def video_id(self) -> str:
+        return self.candidate["id"]
 
 
 @dataclass(frozen=True, slots=True)
@@ -48,7 +51,7 @@ class ScoredChunk:
 def search_transcripts(
     resolved: ResolvedRequest, candidates: list[dict[str, Any]]
 ) -> list[VideoResult] | list[ChunkResult]:
-    """Title, transcript, and chunk-embedding failures become per-result warnings; the search fails only when a query cannot be embedded or no transcript chunk could be."""
+    """Individual title, caption and chunk failures become warnings. A failed query embedding or no usable chunk embeddings aborts the search."""
     request = resolved.request
     if not candidates:
         raise unprepared_embeddings_error([])
@@ -65,8 +68,7 @@ def search_transcripts(
             embedder=embedder,
             min_similarity=cutoffs.search_title,
         )
-        documents, transcript_failures = fetch_semantic_transcripts(candidates)
-        chunks = prepare_transcript_chunks(candidates, documents)
+        chunks, transcript_failures = fetch_transcript_chunks(candidates)
         step("embedding %d transcript chunks", len(chunks))
         vectors, chunk_failures = embedder.embed([chunk.text for chunk in chunks])
     if not vectors:
@@ -166,10 +168,13 @@ def shortlist_by_title(
     return shortlist[:shortlist_size], failures
 
 
-def fetch_semantic_transcripts(
+def fetch_transcript_chunks(
     candidates: list[dict[str, Any]],
-) -> tuple[dict[str, TranscriptDocument], dict[str, str]]:
-    """Speech-to-text is never used here: a search should stay as cheap to repeat as a YouTube search, and transcribing every uncaptioned candidate would not be. Transcripts saved by earlier fetches are reused."""
+) -> tuple[list[PreparedChunk], dict[str, str]]:
+    """Fetch captions without speech-to-text and split them in shortlist order. Return failures by video ID.
+
+    Full transcript documents leave scope before chunk embedding.
+    """
 
     def fetch(candidate: dict[str, Any]) -> TranscriptDocument:
         return fetch_transcript(
@@ -185,13 +190,7 @@ def fetch_semantic_transcripts(
         fetch,
         max_workers=MAX_CONCURRENT_TRANSCRIPT_FETCHES,
     )
-    return documents, {video_id: str(error) for video_id, error in failures.items()}
-
-
-def prepare_transcript_chunks(
-    candidates: list[dict[str, Any]],
-    documents: dict[str, TranscriptDocument],
-) -> list[PreparedChunk]:
+    # Completion order must not break ties.
     prepared: list[PreparedChunk] = []
     for candidate in candidates:
         document = documents.get(candidate["id"])
@@ -199,14 +198,13 @@ def prepare_transcript_chunks(
             continue
         prepared.extend(
             PreparedChunk(
-                video_id=candidate["id"],
                 chunk_index=chunk_index,
                 text=text,
                 candidate=candidate,
             )
             for chunk_index, text in enumerate(split_transcript_chunks(document.text))
         )
-    return prepared
+    return prepared, {video_id: str(error) for video_id, error in failures.items()}
 
 
 def score_chunks(
@@ -277,37 +275,24 @@ def unprepared_embeddings_error(failures: list[str]) -> RuntimeError:
     )
 
 
-def split_transcript_chunks(
-    transcript: str,
-    *,
-    chunk_chars: int = TRANSCRIPT_CHUNK_CHARS,
-    overlap_chars: int = TRANSCRIPT_CHUNK_OVERLAP_CHARS,
-) -> list[str]:
+def split_transcript_chunks(transcript: str) -> list[str]:
+    # Collapse whitespace before slicing overlapping character windows. `"  A  B\nC"` → `["A B C"]`.
     clean_transcript = " ".join(transcript.split())
-    if not clean_transcript:
-        return []
-    if chunk_chars <= 0:
-        raise ValueError("transcript chunk size must be greater than 0")
-    if overlap_chars < 0 or overlap_chars >= chunk_chars:
-        raise ValueError(
-            "transcript chunk overlap must be non-negative and smaller than chunk size"
-        )
-
     chunks: list[str] = []
     start = 0
     while start < len(clean_transcript):
-        end = min(len(clean_transcript), start + chunk_chars)
+        end = min(len(clean_transcript), start + TRANSCRIPT_CHUNK_CHARS)
         chunk = clean_transcript[start:end].strip()
         if chunk:
             chunks.append(chunk)
         if end == len(clean_transcript):
             break
-        start = end - overlap_chars
+        start = end - TRANSCRIPT_CHUNK_OVERLAP_CHARS
     return chunks
 
 
 def best_similarity(query_embeddings: list[list[float]], vector: list[float]) -> float:
-    """Score a text by its closest query, so no query outranks another."""
+    """Each query has equal weight. The closest one determines the score."""
     return max(cosine_similarity(query, vector) for query in query_embeddings)
 
 

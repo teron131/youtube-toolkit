@@ -1,6 +1,7 @@
-"""Read a video's frames for candidates one window at a time, several windows decoding at once and coming back in time order: its keyframes, or a sample every SAMPLE_SECONDS that no look-alike neighbour outshines, which decode on the processor and, where the machine has one, a hardware decoder too.
+"""Decode windows concurrently and emit samples or keyframes in time order.
 
-A sample gives way to a neighbour that shows the same view further along, so a build is caught finished and a blurred step of a moving shot gives way to a sharp one, while a sample showing something new stays. A window's last samples are judged only once the next window arrives, so its full-size frames are either held until then, from one decode at both sizes, or decoded a second time.
+A sample can yield to a sharper or more complete neighbour across a window boundary. The next window must arrive before the current one can finish.
+Depending on resolution and memory, retain full-size frames from the first decode or decode only the surviving samples again.
 """
 
 from __future__ import annotations
@@ -63,7 +64,7 @@ def window_frames(
     *,
     sampled: bool,
 ) -> Iterator[_Frames]:
-    """Each DECODE_WINDOW_SECONDS window's frames at frame_size with their offsets in seconds, in time order: with sampled the samples no look-alike neighbour outshines, which decodes every frame, otherwise each keyframe decoded alone."""
+    """Yield offsets in seconds and matching frames in window order. Sampling decodes every frame to compare neighbours. Keyframe mode decodes keyframes alone."""
     if not sampled:
         width, height = frame_size
         yield from _in_order(
@@ -88,7 +89,7 @@ def window_frames(
 def _decodes_once(
     video_path: Path, frame_size: tuple[int, int], hardware: str | None
 ) -> bool:
-    """Larger frames decode once only when the video's picture is no smaller, since scaling every sample up gains no time over a second decode and takes several times the processor, and when free memory holds the full-size frames of every window held at once: each worker's, the one waiting on the next, and the one just judged."""
+    """For larger frames, avoid holding full-size samples if this requires upscaling or exceeds available memory. Budget for every worker plus the window under review and its neighbour."""
     width, height = frame_size
     if width * height <= ALWAYS_ONCE_PIXELS:
         return True
@@ -238,10 +239,9 @@ def _sampled_in_two_decodes(
 
 
 class _Judge:
-    """Decides which samples, added in time order, give way to the one before or after them: a neighbour that looks the same at a glance, keeps most of the sample's drawing, and shows more drawn, which makes it the same view further along; a title stays beside a busier screen that replaces it on the same plain page.
+    """Prefer the more complete of two adjacent views when they look alike and retain the same drawing.
 
-    A neighbour that is a cross-fade of its own neighbours never wins, since a mix of two frames shows both their edges.
-    Each sample is decided once the two after it have come in, or at finish, and only the last few samples' looks are kept.
+    A cross-fade can contain both neighbours' edges and must never win. Look ahead two samples to rule it out, then flush any undecided samples at the end.
     """
 
     def __init__(self) -> None:

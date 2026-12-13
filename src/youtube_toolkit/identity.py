@@ -30,6 +30,7 @@ VIDEO_ID_PATTERN = re.compile(r"^[A-Za-z0-9_-]{11}$")
 CHANNEL_ID_PATTERN = re.compile(r"^UC[A-Za-z0-9_-]{22}$")
 VIDEO_PATH_PREFIXES = ("/shorts/", "/embed/", "/live/", "/v/")
 CHANNEL_PREFIXES = ("/@", "/channel/", "/user/", "/c/")
+# As a fallback, find a watch, short or embedded link inside pasted text. `See youtu.be/JpSHyEIZ_bo!` → `JpSHyEIZ_bo`.
 VIDEO_ID_URL_PATTERNS = (
     re.compile(r"[?&]v=([A-Za-z0-9_-]{11})"),
     re.compile(r"youtu\.be/([A-Za-z0-9_-]{11})"),
@@ -87,7 +88,11 @@ def extract_video_id(video_ref: VideoRef) -> str | None:
 
 
 def normalize_youtube_url(video_ref: VideoRef) -> str:
-    video_id = require_video_id(video_ref)
+    return video_url(require_video_id(video_ref))
+
+
+def video_url(video_id: str) -> str:
+    """Build a watch link for an ID already extracted from a reference, listing or saved folder."""
     return f"https://www.youtube.com/watch?v={video_id}"
 
 
@@ -117,7 +122,7 @@ def parse_video_ids(video_refs: list[VideoRef]) -> list[str]:
 
 
 def parse_channel_ref(channel_ref: ChannelRef) -> ChannelIdentity:
-    """Resolve only durable channel IDs and handles; names that require lookup stay unresolved."""
+    """Resolve durable channel IDs and handles only. A name that needs a lookup stays unresolved."""
     channel_handle = normalize_handle(channel_ref)
     if channel_handle is not None:
         return ChannelIdentity(
@@ -155,7 +160,7 @@ def extract_channel_id(channel_ref: str) -> str | None:
 
 
 def normalize_channel_url(channel_ref: ChannelRef) -> str:
-    """Canonicalize to the `https://www.youtube.com/<channel>/videos` URL that yt-dlp lists, treating a bare name as a handle."""
+    """Build the uploads URL for yt-dlp. Bare names become handles, e.g. `UCLA` → `https://www.youtube.com/@UCLA/videos`."""
     candidate = channel_ref.strip()
     if not candidate:
         raise ValueError("Expected a non-empty YouTube channel reference")

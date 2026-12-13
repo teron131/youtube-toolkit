@@ -1,4 +1,4 @@
-"""Pick a video's most informative frames and lay them out as collages, and write a video's distinct frames, keyframes, or single frames as JPEGs for frame downloads."""
+"""Frame selection for two outputs. Vision ranks candidates and renders collages. Frame downloads use the same extraction and JPEG writing routines."""
 
 from .candidates import collect_candidates, save_frame
 from .workflow import sample_vision

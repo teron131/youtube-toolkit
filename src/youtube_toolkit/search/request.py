@@ -1,12 +1,13 @@
-"""Search request contracts validate caller policy and settle open choices before workflows touch YouTube or embeddings."""
+"""Resolve channel references, filter values, limits and ranking defaults before search makes any requests."""
 
 from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import date
-from typing import Literal, get_args, overload
+from typing import Literal, get_args
 
 from ..identity import ChannelRef, is_channel_id, parse_channel_ref
+from ..schemas import parse_duration
 from ..youtube import cutoff_date_for_days
 
 SearchMode = Literal["native", "semantic"]
@@ -66,9 +67,9 @@ def is_exact_channel_ref(channel_ref: ChannelRef) -> bool:
 
 @dataclass(frozen=True, slots=True)
 class SearchRequest:
-    """Channels choose where candidates come from: none searches all of YouTube, any searches only those channels' uploads.
+    """With channels, search only their uploads. Otherwise, run each query across YouTube.
 
-    Queries are equals: across YouTube each runs as its own search, and in native channel search a title needs to contain only one of them.
+    Native channel searches accept a title matching any query.
     """
 
     queries: tuple[str, ...]
@@ -185,31 +186,6 @@ def normalize_filter_date(value: str, option: str) -> str:
         raise ValueError(
             f"--{option} must be YYYY-MM-DD or a number of days ago"
         ) from error
-
-
-@overload
-def parse_duration(value: str) -> float: ...
-@overload
-def parse_duration(value: None) -> None: ...
-def parse_duration(value: str | None) -> float | None:
-    """Seconds, MM:SS, or HH:MM:SS into seconds, the seconds alone taking a decimal fraction (`1:15.25` → 75.25), for search's length filters and the video command's ranges and frame times alike."""
-    if value is None:
-        return None
-    stripped = value.strip()
-    if not stripped:
-        raise ValueError("durations must be non-empty")
-    *larger, seconds = stripped.split(":")
-    if (
-        len(larger) > 2
-        or not all(part.isdigit() for part in larger)
-        or not seconds.replace(".", "", 1).isdigit()
-    ):
-        raise ValueError(f"Invalid duration: {value}")
-
-    minutes = 0
-    for part in larger:
-        minutes = minutes * 60 + int(part)
-    return minutes * 60 + float(seconds)
 
 
 def resolve_limit(request: SearchRequest) -> int:

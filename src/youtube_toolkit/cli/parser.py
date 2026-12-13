@@ -1,4 +1,4 @@
-"""The youtube command's arguments; each subcommand stores its handler under `handler`, which the entrypoint calls with the parsed namespace."""
+"""Define the arguments shared with the terminal form. Each subcommand records the handler to run with its parsed namespace."""
 
 from __future__ import annotations
 
@@ -25,6 +25,7 @@ from ..search import DEFAULT_CHANNEL_SEARCH_LIMIT, DEFAULT_YOUTUBE_SEARCH_LIMIT
 from ..youtube import DEFAULT_COMMENT_LIMIT, DEFAULT_LAST_VIDEOS, MAX_COMMENT_LIMIT
 from . import commands
 from .health import run_doctor
+from .options import DEFAULT_MIN_VIEWS, EVERY_CHANGE, any_of
 from .setup import run_setup
 
 EXAMPLES = """\
@@ -65,6 +66,7 @@ DECIDE_EXAMPLES = """\
   questions piped in        youtube decide - IMAGE < QUESTIONS.json"""
 # How alike a mistyped option and a real one must be for the error to suggest it: difflib's default of 0.6 offers --comments for --screenshots.
 SIMILAR_OPTION = 0.75
+# Split IDs, handles and times on commas or whitespace. `1:00, 2:30` → `1:00`, `2:30`.
 VALUE_SEPARATORS = re.compile(r"[\s,]+")
 
 
@@ -121,7 +123,7 @@ class HelpFormatter(argparse.HelpFormatter):
 
 
 class YoutubeArgumentParser(argparse.ArgumentParser):
-    """Untyped string arguments are stripped and lose one layer of matching quotes, which shell-passed values can retain, and mistakes that argparse takes silently or reports in terms of something else are named."""
+    """Normalize untyped strings and report invalid options in the context of their subcommand."""
 
     def __init__(self, *args, **kwargs):
         super().__init__(
@@ -143,7 +145,6 @@ class YoutubeArgumentParser(argparse.ArgumentParser):
 
     def parse_known_args(self, args=None, namespace=None):
         """Refuses unknown arguments itself rather than leave them to the top-level parser, so that the error can name the command's own options."""
-        # The top-level parser passes a command's arguments on, and only the command knows which of them are options.
         if args is not None and self._subparsers is None:
             # argparse reads an argument that starts with a space as a value, whatever follows.
             args = [f" {arg}" if self._is_dashed_id(arg) else arg for arg in args]
@@ -197,7 +198,7 @@ class YoutubeArgumentParser(argparse.ArgumentParser):
                 if name.strip("-") and option.startswith(name)
             ] or get_close_matches(name, options, n=1, cutoff=SIMILAR_OPTION)
         if similar:
-            return f"{message}; did you mean {commands.any_of(similar)}?"
+            return f"{message}; did you mean {any_of(similar)}?"
         if not any(argument.startswith("-") for argument in arguments):
             for action in self._actions:
                 if not action.option_strings and action.nargs in ("*", "+"):
@@ -206,6 +207,7 @@ class YoutubeArgumentParser(argparse.ArgumentParser):
 
 
 def normalize_arg_string(value: str) -> str:
+    # Strip whitespace and one layer of matching quotes that can survive the shell. `  "VALUE" ` → `VALUE`.
     candidate = str(value).strip()
     if (
         len(candidate) >= 2
@@ -366,8 +368,8 @@ def _add_video_command(subparsers: argparse._SubParsersAction) -> None:
     )
     download.add_argument(
         "--every",
-        metavar=f"{commands.EVERY_CHANGE}|TIME",
-        help=f"With --download frames, save a folder of JPEGs named by time, from --start to --end: {commands.EVERY_CHANGE} keeps one frame per visible change, caught finished, which downloads that part of the video; a TIME such as 10 or 0.5 seconds keeps the first frame at or after every such interval, keyframe or not, fetching little more than those frames, and a rerun fetches only the ones missing or no longer full size",
+        metavar=f"{EVERY_CHANGE}|TIME",
+        help=f"With --download frames, save a folder of JPEGs named by time, from --start to --end: {EVERY_CHANGE} keeps one frame per visible change, caught finished, which downloads that part of the video; a TIME such as 10 or 0.5 seconds keeps the first frame at or after every such interval, keyframe or not, fetching little more than those frames, and a rerun fetches only the ones missing or no longer full size",
     )
     download.add_argument(
         "--output",
@@ -463,7 +465,7 @@ def _add_search_command(subparsers: argparse._SubParsersAction) -> None:
         "--min-views",
         type=int,
         metavar="N",
-        help=f"Only include videos with at least N views (default: {commands.DEFAULT_MIN_VIEWS:,} when neither view bound is supplied)",
+        help=f"Only include videos with at least N views (default: {DEFAULT_MIN_VIEWS:,} when neither view bound is supplied)",
     )
     search_parser.add_argument(
         "--max-views",

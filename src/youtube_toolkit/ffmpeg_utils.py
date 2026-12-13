@@ -1,6 +1,7 @@
-"""Decode video keyframes, samples through every frame on the processor or a hardware decoder that a one-frame trial finds working, or the frames at given times into RGB arrays and audio into mono PCM, judge whether a cut range arrived whole, and read a picture's size and frame rate, through bounded FFmpeg subprocesses.
+"""Run FFmpeg and ffprobe for decoded frames, audio and stream checks.
 
-NumPy loads only when decoding is requested, keeping imports usable without the optional media dependencies.
+Video decoders return RGB pixels with times in seconds. Audio decoding produces mono PCM.
+NumPy loads only when decoding is requested, keeping probes usable without optional media dependencies.
 """
 
 from __future__ import annotations
@@ -21,12 +22,11 @@ from typing import IO, TYPE_CHECKING, Any
 if TYPE_CHECKING:
     import numpy as np
 
-# Decoding a two-hour video's keyframes or audio track takes well under a minute, so ten minutes means FFmpeg is stuck.
+# Allow a long video to decode before treating FFmpeg as stuck.
 FFMPEG_TIMEOUT_SECONDS = 10 * 60
 # FFmpeg reports a failure in its final lines, so a failure message quotes this many.
 FAILURE_LINES = 5
 FFMPEG_THREADS = min(4, os.process_cpu_count() or 1)
-# Every decode of more than one frame runs with these.
 BULK_DECODE_OPTIONS = (
     "-nostats",
     "-threads",
@@ -57,7 +57,6 @@ HARDWARE_DOWNLOAD = "hwdownload,format=nv12"
 def run_ffmpeg(
     ffmpeg_path: str, arguments: list[str], *, loglevel: str = "error"
 ) -> subprocess.CompletedProcess[bytes]:
-    """Process failures propagate so each caller can report its audio or video operation."""
     return subprocess.run(  # noqa: S603 -- The executable and arguments are assembled by local media callers.
         [ffmpeg_path, "-hide_banner", "-loglevel", loglevel, *arguments],
         capture_output=True,
@@ -387,7 +386,6 @@ def _sampling(
     selection: str,
     scaling: str,
 ) -> list[str]:
-    """Arguments that decode every frame from `start` to `stop` seconds and pass those selection takes through scaling."""
     return [
         *BULK_DECODE_OPTIONS,
         *_hardware_options(hardware),
@@ -442,7 +440,6 @@ def _decode(
 def _start(
     ffmpeg_path: str, arguments: list[str], *, loglevel: str
 ) -> subprocess.Popen[bytes]:
-    """FFmpeg writing raw RGB frames to stdout and its log to stderr."""
     try:
         return subprocess.Popen(  # noqa: S603 -- The executable and arguments are assembled by local media callers.
             [
@@ -520,7 +517,6 @@ def stream_seconds(path: Path) -> dict[str, float]:
 
 
 def picture_size(path: Path) -> tuple[int, int]:
-    """The width and height of the file's first video stream."""
     stream = _video_stream(path, "width,height")
     return stream["width"], stream["height"]
 

@@ -14,7 +14,7 @@ from youtube_toolkit.schemas import (
     VideoChapter,
     VideoMetadata,
 )
-from youtube_toolkit.vision import decisions, workflow
+from youtube_toolkit.vision import decisions
 from youtube_toolkit.vision.candidates import StoredFrame, VisualScores
 
 CONFIG = DecisionConfig("https://decisions.example", "key", "model-id")
@@ -61,7 +61,7 @@ def drawn(
 
 def rank(frames, document=None):
     # No limit or gap that would drop a ranked frame, so the picks show the whole ranking; nearness reaches about two seconds.
-    return workflow._rank_by_decisions(
+    return decisions.rank_by_decisions(
         frames, document, CONFIG, duration=200, max_frames=96, min_gap_seconds=0
     )
 

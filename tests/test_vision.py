@@ -267,18 +267,28 @@ def test_invalid_collage_layout_fails_before_fetch(monkeypatch, options) -> None
         workflow.sample_vision(VIDEO_ID, **options)
 
 
-def test_sample_vision_rejects_long_video_before_download(monkeypatch) -> None:
+@pytest.mark.parametrize(
+    ("duration", "end", "message"),
+    [
+        (workflow.MAX_VIDEO_DURATION_SECONDS + 1, None, "at most 2 hours"),
+        (float("nan"), 2, "duration"),
+        (float("inf"), 2, "duration"),
+    ],
+)
+def test_sample_vision_rejects_invalid_duration_before_download(
+    monkeypatch, duration, end, message
+) -> None:
     class FakeClient:
         def metadata(self, _ref):
-            return {"id": VIDEO_ID, "duration": workflow.MAX_VIDEO_DURATION_SECONDS + 1}
+            return {"id": VIDEO_ID, "duration": duration}
 
         def download_silent_video(self, *_args, **_kwargs):
             pytest.fail("download should not run")
 
     monkeypatch.setattr(workflow, "YtDlpClient", FakeClient)
     monkeypatch.setattr(workflow.shutil, "which", lambda _: "ffmpeg")
-    with pytest.raises(ValueError, match="at most 2 hours"):
-        workflow.sample_vision(VIDEO_ID)
+    with pytest.raises(ValueError, match=message):
+        workflow.sample_vision(VIDEO_ID, end=end)
 
 
 def test_a_vision_range_downloads_that_section_and_keeps_video_times(
@@ -1030,7 +1040,7 @@ def test_decision_model_ranks_first_with_a_decision_key(
         return [(candidates[0].load(), RELEVANCE)], requests
 
     monkeypatch.setattr(toolkit_config, "decision_config", lambda: DECISION)
-    monkeypatch.setattr(workflow, "_rank_by_decisions", rank)
+    monkeypatch.setattr("youtube_toolkit.vision.decisions.rank_by_decisions", rank)
     monkeypatch.setattr(
         workflow, "GeminiEmbeddingClient", lambda _key: pytest.fail("no embeddings")
     )
@@ -1073,7 +1083,7 @@ def test_a_given_transcript_is_ranked_against_without_fetching(
         workflow, "fetch_transcript", lambda *_args, **_kwargs: pytest.fail("fetch")
     )
     monkeypatch.setattr(toolkit_config, "decision_config", lambda: DECISION)
-    monkeypatch.setattr(workflow, "_rank_by_decisions", rank)
+    monkeypatch.setattr("youtube_toolkit.vision.decisions.rank_by_decisions", rank)
     result = workflow.sample_vision(VIDEO_ID, document=given)
     assert ranked_against == [given]
     assert result["collages"] == [

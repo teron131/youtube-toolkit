@@ -25,7 +25,6 @@ class RewriteError(RuntimeError):
 
 
 def request_header(document: TranscriptDocument) -> str:
-    """Every request opens with this header, which lists the names said more than once."""
     names = repeated_names(document.text)[:MAX_NAMES]
     metadata = document.metadata
     return HEADER.format(
@@ -44,7 +43,7 @@ def request(
     context: int,
     language: str | None,
 ) -> str:
-    """The numbered `items` between up to `context` of `lines` before `bounds` and after it, closing with the target language when `language` asks for a translation."""
+    """`bounds` selects the source span for the context around `items`. The model rewrites only numbered items, never the surrounding lines."""
     start, end = bounds
     before = "\n".join(lines[max(0, start - context) : start])
     after = "\n".join(lines[end : end + context])

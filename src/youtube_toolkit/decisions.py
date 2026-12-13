@@ -1,14 +1,12 @@
-"""Ask a decision model typed questions through TypeSafe's SDK in its System One format, which Vercel AI Gateway and OpenRouter both accept with images, so DECISION_BASE_URL alone picks the host.
+"""Convert questions and file inputs to TypeSafe System One requests and keep the answers in request order.
 
-Vercel's native /v1/evaluate endpoint is not used because it accepts image assets but silently ignores them.
-
-It also reads the question and request files the `decide` command takes.
+Vercel AI Gateway and OpenRouter both accept images in the System One format, so DECISION_BASE_URL alone picks the host. Vercel's native /v1/evaluate endpoint is not used because it accepts image assets but silently ignores them.
 """
 
 from __future__ import annotations
 
 import base64
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 import json
 import os
@@ -36,22 +34,21 @@ from typesafe_sdk import (
 )
 
 from .config import DecisionConfig
-from .execution import collect_concurrently
+from .execution import collect_concurrently, redact_api_key
 
-# A decision model answers in one forward pass, within a few seconds, so a request still unanswered by now has stalled at the provider, and its retry goes through.
+# A decision model answers in one forward pass within a few seconds, so a request still unanswered by then has stalled at the provider and its retry goes through.
 REQUEST_TIMEOUT_SECONDS = 20
-# The host's rate window caps the gain: on Vercel with Decider Flash, 64 at once answers about twice as fast as 32 while the window is fresh, but a long video or another run alongside meets 429s, whose backoff can leave it slower than at 32.
+# A larger fan-out can exhaust the shared rate window, leaving a long run waiting on 429 retries.
 MAX_WORKERS = 64
-# Overloaded hosts answer 503 "try again shortly".
 MAX_RETRIES = 4
 # Overload comes in spells, partly from the fan-out itself, so requests still failing get one more round once the first has ended, a few at a time.
 RETRY_WORKERS = 4
 # TypeSafe's opt-in for image assets; Vercel AI Gateway rejects image requests without it, and the SDK never sends it.
 IMAGES_HEADER = {"TypeSafe-Danger-Zone-Images": "true"}
+# Only directory expansion uses file extensions. The upload format comes from the bytes.
+IMAGE_SUFFIXES = {".jpg", ".jpeg", ".png"}
 IMAGE_KEY = "image"
-# The base64 asset form names the image's format, and the hosts read JPEG and PNG.
 IMAGE_SIGNATURES = {b"\xff\xd8\xff": "jpg", b"\x89PNG\r\n\x1a\n": "png"}
-# The SDK's question classes, told apart by `type` as in their dictionary form; each refuses fields it does not know.
 QUESTION = TypeAdapter(
     Annotated[Noul | Choice | Score | Box, Field(discriminator="type")]
 )
@@ -74,7 +71,7 @@ class DecisionResult:
 
 
 def parse_questions(text: str, source: str) -> dict[str, Question]:
-    """JSON naming each question in the SDK's dictionary form, such as {"type": "noul", "instructions": "..."}, as the SDK's question objects; ValueError names the first question the SDK would refuse."""
+    """Parse a JSON object naming each question in the SDK's dictionary form, such as `{"type": "noul", "instructions": "..."}`. ValueError identifies the first question the SDK rejects."""
     try:
         named = json.loads(text)
     except json.JSONDecodeError as error:
@@ -98,8 +95,35 @@ def parse_questions(text: str, source: str) -> dict[str, Question]:
     return questions
 
 
+def read_requests(paths: Iterable[Path]) -> list[Content]:
+    """Expand JSON lists and image folders in argument order, sorting each folder by filename."""
+    requests: list[Content] = []
+    for ref in paths:
+        if ref.suffix.lower() == ".json":
+            requests += parse_requests(ref.read_text(encoding="utf-8"), str(ref))
+        else:
+            requests += [[Asset(image.absolute())] for image in _images(ref)]
+    return requests
+
+
+def _images(ref: Path) -> list[Path]:
+    if ref.is_dir():
+        found = sorted(
+            path for path in ref.iterdir() if path.suffix.lower() in IMAGE_SUFFIXES
+        )
+        if not found:
+            raise ValueError(f"{ref} holds no JPEG or PNG images")
+        return found
+    if not ref.is_file():
+        raise ValueError(f"{ref} is neither a file nor a folder")
+    return [ref]
+
+
 def parse_requests(text: str, source: str) -> list[Content]:
-    """A JSON list of requests in the SDK's state form, where any object holding only {"image": PATH} becomes the SDK's `Image` of that file, read when its request is sent; ValueError names a request that is not text, an object, or a list, or an image that is not a file."""
+    """Parse a nonempty list of request states. An object containing only `{"image": PATH}` refers to a file whose bytes are read at send time.
+
+    An invalid request or missing image raises ValueError with its source.
+    """
 
     def image(
         value: dict[str, JSONValue | None],
@@ -127,8 +151,24 @@ def parse_requests(text: str, source: str) -> list[Content]:
 
 
 def request_json(request: Content) -> JSONContent:
-    """request in the form parse_requests reads, each image as {"image": PATH} naming the file it is read from."""
+    """Restore file references in the form accepted by parse_requests."""
     return _swap_images(request, lambda image: {IMAGE_KEY: str(image.data)})
+
+
+def answer_record(
+    request: Content, row: DecisionResult | DecisionError
+) -> dict[str, object]:
+    """Include the input even for failed requests so saved rows remain identifiable."""
+    source = request_json(request)
+    if isinstance(row, DecisionError):
+        return {"input": source, "error": str(row)}
+    return {
+        "input": source,
+        "answers": {
+            name: answer.model_dump(mode="json") for name, answer in row.answers.items()
+        },
+        "cost_usd": row.cost_usd,
+    }
 
 
 def decide(
@@ -137,9 +177,11 @@ def decide(
     questions: Mapping[str, Question],
     requests: Sequence[Content],
 ) -> list[DecisionResult | DecisionError]:
-    """Each request is the SDK's state, its images as the SDK's `Image` objects, which go as base64 assets in the body since OpenRouter rejects the SDK's multipart upload; an image's reference written inside text is not sent. Rows align with requests, holding a DecisionError for each request that failed both rounds, as one whose image is neither JPEG nor PNG does.
+    """Return one result or DecisionError per request in input order.
 
-    When every request fails, there is no second round: a bad key, a bad model, or a host that is down will not recover in seconds.
+    Use Asset objects for images. A reference embedded in text alone does not upload the image.
+    OpenRouter rejects multipart uploads, so images travel as base64 in the request body.
+    A mixed batch retries its failed requests once after the SDK retries. An entirely failed batch stops immediately.
     """
     with TypeSafeClient(
         api_key=config.api_key,
@@ -170,7 +212,7 @@ def decide(
                 )
             except TypeSafeError as error:
                 raise DecisionError(
-                    f"{config.host} decision request failed: {error}"
+                    f"{config.host} decision request failed: {redact_api_key(error, config.api_key)}"
                 ) from error
             return reply.result()
 
@@ -265,7 +307,7 @@ class _Usage(Usage):
 
 
 class _Reply(SystemOneResponse):
-    """The SDK's reply carries answers and token counts only, so cost and provider time come from what each host adds: Vercel's gateway block, or OpenRouter's cost in usage."""
+    """Vercel reports cost and provider time in its gateway metadata. OpenRouter adds cost to usage."""
 
     usage: _Usage
     vercel: _VercelGateway | None = Field(

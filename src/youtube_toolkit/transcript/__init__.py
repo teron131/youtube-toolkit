@@ -1,4 +1,4 @@
-"""Transcripts of a video: fetched from captions or speech-to-text and saved for reuse, regrouped into sentences, and searched for the names a model should spell right."""
+"""Fetch and reuse transcripts, preserving caption timing for sentence grouping and extracting names for transcription and rewrites."""
 
 from .fetch import fetch_transcript
 from .names import repeated_names

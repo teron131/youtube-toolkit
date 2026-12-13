@@ -1,9 +1,11 @@
-"""What every embedding client hands back: the error any of them raises, and the aligned vectors and usage that both vision clients return."""
+"""Shared embedding failures and the aligned image and text vectors returned by vision embedders."""
 
 from __future__ import annotations
 
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
+
+from ..usage_utils import sum_reported
 
 if TYPE_CHECKING:
     import numpy as np
@@ -34,13 +36,3 @@ class EmbeddingResult:
     images: np.ndarray
     texts: np.ndarray
     usage: EmbeddingUsage
-
-
-def sum_reported(counts: list[int | None]) -> int | None:
-    """One unreported count makes the sum unreported, since a partial total would understate usage."""
-    total = 0
-    for count in counts:
-        if count is None:
-            return None
-        total += count
-    return total

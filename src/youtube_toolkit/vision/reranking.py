@@ -64,23 +64,9 @@ def rerank_frames(
         ]
         if not indices:
             continue
-        unique: dict[str, int] = {}
-        for index in indices:
-            unique.setdefault(targets[index].text, index)
-        background = (
-            (image_vectors @ text_vectors[list(unique.values())].T)
-            .astype(float)
-            .mean(axis=1)
+        best, raw_scores, relative_scores = _best_matches(
+            image_vectors, text_vectors, targets, indices, times
         )
-        starts = np.array([targets[index].start_seconds for index in indices])
-        ends = np.array([targets[index].end_seconds for index in indices])
-        nearby = (starts - PADDING_BEFORE_SECONDS <= times) & (
-            times <= ends + PADDING_AFTER_SECONDS
-        )
-        cosines = np.where(nearby, image_vectors @ text_vectors[indices].T, -np.inf)
-        best = cosines.argmax(axis=1)
-        raw_scores = cosines[np.arange(len(timestamps)), best]
-        relative_scores = raw_scores - background
         order = sorted(
             (
                 index
@@ -126,3 +112,30 @@ def rerank_frames(
         if len(selected) == max_frames:
             break
     return selected
+
+
+def _best_matches(
+    image_vectors: np.ndarray,
+    text_vectors: np.ndarray,
+    targets: list[TextTarget],
+    indices: list[int],
+    times: np.ndarray,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Keep the frame-by-text matrices local to one scale, returning only one match per frame."""
+    unique: dict[str, int] = {}
+    for index in indices:
+        unique.setdefault(targets[index].text, index)
+    cosines = image_vectors @ text_vectors[list(unique.values())].T
+    background = cosines.mean(axis=1, dtype=float)
+    # The background counts a repeated text once, but each occurrence can match at a different time.
+    if len(unique) != len(indices):
+        cosines = image_vectors @ text_vectors[indices].T
+    starts = np.array([targets[index].start_seconds for index in indices])
+    ends = np.array([targets[index].end_seconds for index in indices])
+    nearby = (starts - PADDING_BEFORE_SECONDS <= times) & (
+        times <= ends + PADDING_AFTER_SECONDS
+    )
+    cosines = np.where(nearby, cosines, -np.inf)
+    best = cosines.argmax(axis=1)
+    raw = cosines[np.arange(len(times)), best]
+    return best, raw, raw - background

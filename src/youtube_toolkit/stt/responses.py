@@ -12,7 +12,7 @@ from ..schemas import SpeechTranscription, TranscriptSegment, normalize_text
 LINE_ENDINGS = (".", "?", "!", "\u3002", "\uff1f", "\uff01")
 LINE_PAUSE_SECONDS = 1.0
 LINE_MAX_SECONDS = 10.0
-# Words that meet at a CJK character join without a space, as the language is written.
+# Omit the space when either side of a word boundary is in the CJK ranges. `["AI", "技术"]` → `AI技术`.
 CJK = re.compile(r"[\u3000-\u9fff\uff00-\uffef]")
 
 

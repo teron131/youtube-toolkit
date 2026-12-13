@@ -1,6 +1,6 @@
-"""Turns a subcommand's argparse options into form rows and back into the arguments that subcommand parses, so the form follows every change to the parser.
+"""Build terminal fields from argparse actions and turn the selected values back into command arguments.
 
-An option that needs a part sits under it, disabled until the part is on, or on with one of the values the option applies to, with the relationships taken from maps like the video command's `PART_OPTIONS` and `DOWNLOAD_KIND_OPTIONS`; an option shared by several parts follows the last of them under a caption naming them all.
+A shared option follows its last parent and becomes available when any applicable parent is active.
 """
 
 from __future__ import annotations
@@ -17,7 +17,7 @@ from textual.containers import Horizontal, VerticalScroll
 from textual.message import Message
 from textual.widgets import Button, Checkbox, Input, Label, Select, Static
 
-from ..commands import any_of
+from ..options import any_of
 
 type PartOptions = dict[tuple[str, ...], tuple[str, ...]]
 type PartValues = dict[str, tuple[str, ...]]
@@ -109,7 +109,7 @@ def command_fields(
 
 
 class Toggle(Checkbox, inherit_bindings=False):
-    """Names space, not enter, as its key in the footer."""
+    """Both Enter and Space toggle the switch, but the footer advertises Space."""
 
     BINDINGS: ClassVar[list[BindingType]] = [
         Binding("enter,space", "toggle_button", "Toggle", key_display="space")

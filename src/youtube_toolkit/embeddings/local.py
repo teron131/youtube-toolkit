@@ -1,8 +1,7 @@
-"""Local sentence-transformers embeddings for semantic search and vision when no embedding API key is set.
+"""Run sentence-transformers locally for semantic search or vision. Vision needs a model that also accepts images.
 
-Any model sentence-transformers loads works, and vision needs one that also embeds images.
-Models load with trust_remote_code because multimodal embedding models ship their own code, which then runs on this machine.
-The heavy libraries are imported inside the functions that need them, so commands that never embed locally do not pay for loading them.
+Loading a model enables trust_remote_code, so code shipped with the selected model runs on this machine.
+The libraries load only on the local route.
 """
 
 from __future__ import annotations
@@ -75,7 +74,7 @@ class LocalImageEmbeddingClient:
         from PIL import Image
 
         empty = np.empty((0, self._encoder.get_embedding_dimension()), dtype=np.float32)
-        # Opening every candidate at once would hold about a gigabyte of pixels for a long video, so images load one batch at a time.
+        # Load one batch at a time to avoid holding every decoded image in memory.
         image_batches = []
         for start in range(0, len(image_paths), IMAGE_BATCH_SIZE):
             images = []

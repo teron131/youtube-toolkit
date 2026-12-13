@@ -6,7 +6,6 @@ from .request import (
     DEFAULT_YOUTUBE_SEARCH_LIMIT,
     ChannelTarget,
     SearchRequest,
-    parse_duration,
     resolve_request,
 )
 from .workflow import search_videos
@@ -18,7 +17,6 @@ __all__ = [
     "ChunkResult",
     "SearchRequest",
     "VideoResult",
-    "parse_duration",
     "resolve_request",
     "search_videos",
 ]

@@ -1,4 +1,4 @@
-"""Video summaries as a one-pass LangGraph workflow: a gist of the transcript, then an outline that picks the sound bites carrying it by their sentence references, copied word for word, then one step that writes the summary from the transcript, guided by both."""
+"""Build a gist and an outline from the transcript, then use both to guide the final summary. The outline identifies sound bites by reference so the graph can copy the original sentences verbatim."""
 
 from __future__ import annotations
 
@@ -10,7 +10,7 @@ from langgraph.graph import END, START, StateGraph
 from langgraph.runtime import Runtime
 from pydantic import BaseModel, Field
 
-from .artifacts import Cached, reuse, video_directory
+from .artifacts import Cached, reuse
 from .config import LLMConfig
 from .execution import step
 from .llm import ChatModel
@@ -27,9 +27,10 @@ from .prompts import (
 )
 from .schemas import TranscriptDocument
 from .transcript import split_sentences
+from .video_files import VideoFiles
 
 HASH_LENGTH = 6
-# A sentence's reference is its number and a hash of its text, so a miscounted number does not copy the wrong sentence.
+# A sentence's reference is its one-based number and the start of its text's hash, `NUMBER#HASH`, so a miscounted number does not copy the wrong sentence.
 REFERENCE_PATTERN = rf"^\d+#[0-9a-f]{{{HASH_LENGTH}}}$"
 
 
@@ -95,7 +96,7 @@ def summarize_transcript(
     document = transcript.value
     metadata = document.metadata
     entry = reuse(
-        video_directory(metadata.video_id, metadata.title) / "summaries",
+        VideoFiles.for_video(metadata.video_id, metadata.title).summaries,
         language or document.language,
         {
             "transcript": transcript.path.stem,
@@ -203,7 +204,7 @@ def _copied(outline: Outline, sentences: list[str], references: list[str]) -> st
 
 
 def _located(reference: str, references: list[str]) -> int | None:
-    """A reference whose number and hash disagree goes to the one sentence with that hash, as a miscounted number; None when no single sentence has it."""
+    """If the number is wrong, accept a hash only when it identifies exactly one sentence."""
     if reference in references:
         return references.index(reference)
     digest = reference.partition("#")[2]

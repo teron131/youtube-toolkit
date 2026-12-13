@@ -1,16 +1,31 @@
-"""The video and transcript shapes every workflow shares, with yt-dlp payloads normalized on the way in and saved transcripts read back from `asdict` form."""
+"""Normalize YouTube payloads and media times for the workflows that share video metadata and saved transcripts."""
 
 from __future__ import annotations
 
 from bisect import bisect_right
 from dataclasses import dataclass, field
 from datetime import date
-from typing import Any, Literal
+import math
+from typing import Any, Literal, overload
 
 from .convert_zh import convert_zh
-from .identity import extract_channel_identity, is_video_id
+from .identity import extract_channel_identity, is_video_id, video_url
 
 TranscriptSource = Literal["subtitles", "automatic_captions", "speech-to-text"]
+
+
+def without_media_tracks(metadata: dict[str, Any]) -> dict[str, Any]:
+    """Return a shallow copy for metadata-only consumers after recording the full lookup. Downloads and transcript selection need the original."""
+    details = metadata.copy()
+    for name in (
+        "formats",
+        "requested_formats",
+        "requested_downloads",
+        "automatic_captions",
+        "subtitles",
+    ):
+        details.pop(name, None)
+    return details
 
 
 @dataclass(frozen=True, slots=True)
@@ -47,7 +62,7 @@ class VideoMetadata:
         channel_identity = extract_channel_identity(metadata)
         return cls(
             video_id=video_id,
-            url=f"https://www.youtube.com/watch?v={video_id}",
+            url=video_url(video_id),
             title=normalize_title(metadata.get("title")),
             channel=normalize_text(metadata.get("uploader") or metadata.get("channel")),
             channel_id=channel_identity.youtube_channel_id,
@@ -91,7 +106,7 @@ class VideoMetadata:
 
 @dataclass(frozen=True, slots=True)
 class ReplayedSpan:
-    """`intensity` is how often the span is replayed against the video's most replayed one, which has 1; the opening is usually among the highest, since every viewer plays it."""
+    """Replay intensity is relative to the most replayed span, whose value is 1."""
 
     start_seconds: float
     end_seconds: float
@@ -196,8 +211,82 @@ class TranscriptDocument:
         return runs
 
 
+@overload
+def parse_duration(value: str) -> float: ...
+@overload
+def parse_duration(value: None) -> None: ...
+def parse_duration(value: str | None) -> float | None:
+    """Parse seconds, MM:SS or HH:MM:SS. Only seconds may include a fraction. `1:15.25` → 75.25."""
+    if value is None:
+        return None
+    stripped = value.strip()
+    if not stripped:
+        raise ValueError("durations must be non-empty")
+    *larger, seconds = stripped.split(":")
+    if (
+        len(larger) > 2
+        or not all(part.isdigit() for part in larger)
+        or not seconds.replace(".", "", 1).isdigit()
+    ):
+        raise ValueError(f"Invalid duration: {value}")
+
+    minutes = 0
+    for part in larger:
+        minutes = minutes * 60 + int(part)
+    return minutes * 60 + float(seconds)
+
+
+@dataclass(frozen=True, slots=True)
+class VideoRange:
+    """The seconds of a video that a download or vision run covers. An explicit range is cut and named even when it spans the whole video."""
+
+    start: float
+    end: float
+    explicit: bool
+    video_duration: float
+
+    @classmethod
+    def resolve(
+        cls, metadata: VideoMetadata, start: float | None, end: float | None
+    ) -> VideoRange:
+        """An `end` past the video stops at its end."""
+        duration = require_duration(metadata)
+        first = 0.0 if start is None else start
+        last = duration if end is None else min(end, duration)
+        if not 0 <= first < last:
+            raise ValueError(
+                "A range must start before it ends and before the video ends"
+            )
+        return cls(
+            first,
+            last,
+            explicit=start is not None or end is not None,
+            video_duration=duration,
+        )
+
+    @property
+    def duration(self) -> float:
+        return self.end - self.start
+
+    @property
+    def section(self) -> tuple[float, float] | None:
+        """The cut to request, or None for the whole video."""
+        return (self.start, self.end) if self.explicit else None
+
+
+def require_duration(metadata: VideoMetadata) -> float:
+    duration = metadata.duration_seconds
+    if duration is None:
+        raise ValueError(
+            f"Missing duration for {metadata.video_id}; a live stream has none until it ends"
+        )
+    if not math.isfinite(duration) or duration <= 0:
+        raise ValueError(f"Missing valid duration for {metadata.video_id}")
+    return duration
+
+
 def parse_upload_date(value: Any) -> date | None:
-    """yt-dlp reports YYYYMMDD; ISO dates parse too, and anything else is None."""
+    """Accept compact yt-dlp dates and ISO dates, returning None for invalid input. `20251207` → 2025-12-07."""
     if not isinstance(value, str):
         return None
     try:

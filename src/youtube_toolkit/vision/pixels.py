@@ -1,4 +1,4 @@
-"""Measures of a frame's small gray copy that picking compares frames by: how sharp it is, how much of it is drawn, how much it changed from another, how alike two look, whether it fades between its neighbours, and whether one drawing builds on another."""
+"""Compare reduced grayscale frames for sharpness, duplicate views, fades and the successive stages of a drawing."""
 
 from __future__ import annotations
 
@@ -25,7 +25,7 @@ BUILD_GROWTH_PER_LOSS = 3.0
 
 
 def small_gray(image: np.ndarray) -> np.ndarray:
-    """The RGB frame shrunk to the detector size in gray, the input every other measure takes."""
+    """Convert RGB input to the detector's fixed grayscale size."""
     return cv2.cvtColor(
         cv2.resize(image, (DETECTOR_WIDTH, DETECTOR_HEIGHT)), cv2.COLOR_RGB2GRAY
     )
@@ -61,7 +61,7 @@ def glance(gray: np.ndarray) -> np.ndarray:
 
 
 def builds_on(earlier: np.ndarray, later: np.ndarray) -> bool:
-    """Whether the edges `later` show the drawing in the edges `earlier` further along, as a build that keeps what was drawn and adds to it does."""
+    """A later drawing must retain the earlier edges and gain enough new ones to justify any loss."""
     if not earlier.any():
         return False
     lost = 1 - kept_share(earlier, later)

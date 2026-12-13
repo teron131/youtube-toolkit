@@ -6,12 +6,12 @@ On screen a page shows as plain text, since the titles, descriptions, and commen
 from __future__ import annotations
 
 from dataclasses import dataclass
-import json
 from pathlib import Path
 from typing import Any, Literal
 
 from textual.content import Content
 
+from ...artifacts import read_json
 from ...identity import normalize_youtube_url, require_video_id
 from ...markdown import format_timestamp, page_text, video_fields, video_title
 from ...schemas import VideoMetadata
@@ -78,7 +78,7 @@ class CommentsPage:
 
 
 def read_page(part: JsonPart, path: Path) -> Page | CommentsPage:
-    saved = json.loads(path.read_text(encoding="utf-8"))
+    saved = read_json(path)
     match part:
         case "comments":
             return _comments_page(saved)
@@ -89,7 +89,6 @@ def read_page(part: JsonPart, path: Path) -> Page | CommentsPage:
 
 
 def _header(title: str, fields: list[tuple[str, str]]) -> Content:
-    """Looks like the header of a transcript's preview."""
     lines = [
         Content.assemble(f"{name}: ", (value, "underline" if name == "URL" else ""))
         for name, value in fields

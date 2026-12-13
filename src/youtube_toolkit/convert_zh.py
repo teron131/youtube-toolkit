@@ -7,7 +7,7 @@ import re
 
 import opencc
 
-# Hiragana and katakana appear only in Japanese.
+# A kana match protects the text from conversion. `東京へ` → match `へ`.
 # The katakana middle dot is left out because Chinese text also writes it inside foreign names.
 KANA = re.compile(r"[\u3041-\u3096\u30a1-\u30fa]")
 
