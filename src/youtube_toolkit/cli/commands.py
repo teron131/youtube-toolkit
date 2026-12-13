@@ -12,8 +12,8 @@ from pathlib import Path
 import sys
 from typing import Any
 
-from ..artifacts import Cached, save_json, save_text, video_directory
-from ..config import VISION_SOURCE_HEIGHT, LLMConfig, llm_config
+from ..artifacts import Cached, decisions_path, save_json, save_text, video_directory
+from ..config import VISION_SOURCE_HEIGHT, LLMConfig, decision_config, llm_config
 from ..download import (
     DEFAULT_DOWNLOAD_QUALITY,
     DOWNLOAD_SIZES,
@@ -96,12 +96,16 @@ BATCH_COLUMNS = ("video", "start", "end", "output")
 BATCH_WORKERS = 4
 # The --every value that keeps one frame per visible change, rather than one per interval.
 EVERY_CHANGE = "change"
+# The files decide takes from a folder; each file's own bytes tell JPEG from PNG.
+IMAGE_SUFFIXES = {".jpg", ".jpeg", ".png"}
 
 
-class VideosFailed(RuntimeError):
-    """Some or all of several videos failed, and `results` holds the whole list, the good ones included, for the entrypoint to print all the same."""
+class SomeFailed(RuntimeError):
+    """Some or all of several videos, ranges, or decision requests failed, and `results` holds the command's output all the same, the good ones included, for the entrypoint to print."""
 
-    def __init__(self, message: str, results: list[dict[str, Any]]) -> None:
+    def __init__(
+        self, message: str, results: list[dict[str, Any]] | dict[str, Any]
+    ) -> None:
         super().__init__(message)
         self.results = results
 
@@ -170,7 +174,7 @@ def any_of(names: list[str]) -> str:
 
 
 def video(args: argparse.Namespace) -> dict[str, Any] | list[dict[str, Any]]:
-    """One video gives its parts; several give a list in the order asked for, each entry its `url` with its parts, or with the `error` that ended it; any error raises VideosFailed, carrying the list, once every video has had its turn."""
+    """One video gives its parts; several give a list in the order asked for, each entry its `url` with its parts, or with the `error` that ended it; any error raises SomeFailed, carrying the list, once every video has had its turn."""
     check_video_options(args)
     if args.batch is not None:
         return _batch(_read_batch(args.batch), args, YtDlpClient())
@@ -229,7 +233,7 @@ def _videos(
         else:
             results.append({"url": url, **parts})
     if failed:
-        raise VideosFailed(f"{failed} of {len(video_ids)} videos failed", results)
+        raise SomeFailed(f"{failed} of {len(video_ids)} videos failed", results)
     return results
 
 
@@ -281,7 +285,7 @@ def _read_batch(source: str) -> list[BatchRange]:
 def _batch(
     ranges: list[BatchRange], args: argparse.Namespace, client: YtDlpClient
 ) -> list[dict[str, Any]]:
-    """Each range in the order listed, as its `url`, `start`, and `end` with its download or the `error` that ended it; any error raises VideosFailed, carrying the list, once every range has had its turn."""
+    """Each range in the order listed, as its `url`, `start`, and `end` with its download or the `error` that ended it; any error raises SomeFailed, carrying the list, once every range has had its turn."""
     video_ids = list(dict.fromkeys(range_.video_id for range_ in ranges))
     step("looking up %d videos for %d ranges", len(video_ids), len(ranges))
     payloads, failures = collect_concurrently(
@@ -348,7 +352,7 @@ def _batch(
     results = [entries[index] for index in range(len(ranges))]
     failed = sum("error" in entry for entry in results)
     if failed:
-        raise VideosFailed(f"{failed} of {len(ranges)} ranges failed", results)
+        raise SomeFailed(f"{failed} of {len(ranges)} ranges failed", results)
     return results
 
 
@@ -641,3 +645,94 @@ def search_request(args: argparse.Namespace) -> SearchRequest:
         include_title=tuple(args.include_title),
         exclude_title=tuple(args.exclude_title),
     )
+
+
+def decide(args: argparse.Namespace) -> dict[str, Any]:
+    """The answers saved as a list in the order given, each request's `input` with the SDK's `answers` and their `cost_usd`, or with the `error` it ended in, and the output that file's `path` with counts and the total cost. Some requests failing raises SomeFailed carrying that output; all of them failing raises their first error alone, as a bad key or a question the model cannot answer fails every request alike."""
+    require_vision()
+    decision = decision_config()
+    if decision is None:
+        raise ValueError(
+            "decide needs DECISION_API_KEY; save one with `youtube setup --decisions`"
+        )
+    from typesafe_sdk import Asset, Content
+
+    from .. import decisions
+
+    if args.questions == "-":
+        label = "questions"
+        questions = decisions.parse_questions(sys.stdin.read(), "standard input")
+    else:
+        source = Path(args.questions)
+        label = source.stem
+        questions = decisions.parse_questions(
+            source.read_text(encoding="utf-8"), str(source)
+        )
+    requests: list[Content] = []
+    for ref in map(Path, args.inputs):
+        if ref.suffix.lower() == ".json":
+            requests += decisions.parse_requests(
+                ref.read_text(encoding="utf-8"), str(ref)
+            )
+        else:
+            requests += [[Asset(image.absolute())] for image in _images(ref)]
+    step("sending %d requests to %s", len(requests), decision.model)
+    rows = decisions.decide(decision, questions=questions, requests=requests)
+    failures = [row for row in rows if isinstance(row, decisions.DecisionError)]
+    if len(failures) == len(rows):
+        raise (
+            failures[0]
+            if len(rows) == 1
+            else decisions.DecisionError(
+                f"all {len(rows)} requests failed, the first with: {failures[0]}"
+            )
+        )
+    path = decisions_path(label)
+    save_json(
+        path,
+        [
+            {
+                "input": decisions.request_json(request),
+                **(
+                    {
+                        "answers": {
+                            name: answer.model_dump(mode="json")
+                            for name, answer in row.answers.items()
+                        },
+                        "cost_usd": row.cost_usd,
+                    }
+                    if isinstance(row, decisions.DecisionResult)
+                    else {"error": str(row)}
+                ),
+            }
+            for request, row in zip(requests, rows, strict=True)
+        ],
+    )
+    answered = [row for row in rows if isinstance(row, decisions.DecisionResult)]
+    costs = [row.cost_usd for row in answered if row.cost_usd is not None]
+    output = {
+        "path": str(path),
+        "requests": len(rows),
+        "failed": len(failures),
+        "cost_usd": sum(costs) if len(costs) == len(answered) else None,
+    }
+    if failures:
+        raise SomeFailed(
+            f"{len(failures)} of {len(rows)} requests failed; the answers hold each one's error",
+            output,
+        )
+    return output
+
+
+def _images(ref: Path) -> list[Path]:
+    """ref itself, or each of the folder's JPEG and PNG images in name order, which for downloaded frames is time order."""
+    if ref.is_dir():
+        found = sorted(
+            path for path in ref.iterdir() if path.suffix.lower() in IMAGE_SUFFIXES
+        )
+        if not found:
+            raise ValueError(f"{ref} holds no JPEG or PNG images")
+        return found
+    if not ref.is_file():
+        raise ValueError(f"{ref} is neither a file nor a folder")
+    return [ref]

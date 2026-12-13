@@ -32,6 +32,7 @@ EXAMPLES = """\
   read what a video says    youtube video URL --transcript
   find videos on a topic    youtube search "TOPIC"
   list a channel's latest   youtube channel @HANDLE
+  ask about images or text  youtube decide QUESTIONS.json IMAGE
   see what is set up        youtube doctor"""
 VIDEO_EXAMPLES = """\
   its facts                 youtube video URL
@@ -57,6 +58,11 @@ SEARCH_EXAMPLES = """\
 CHANNEL_EXAMPLES = """\
   its latest 5 uploads      youtube channel @HANDLE --last 5
   everything from a week    youtube channel @HANDLE --days 7"""
+DECIDE_EXAMPLES = """\
+  some images               youtube decide QUESTIONS.json IMAGE IMAGE
+  a video's frames          youtube decide QUESTIONS.json FRAMES_FOLDER
+  images and text together  youtube decide QUESTIONS.json REQUESTS.json
+  questions piped in        youtube decide - IMAGE < QUESTIONS.json"""
 # How alike a mistyped option and a real one must be for the error to suggest it: difflib's default of 0.6 offers --comments for --screenshots.
 SIMILAR_OPTION = 0.75
 VALUE_SEPARATORS = re.compile(r"[\s,]+")
@@ -221,6 +227,7 @@ def build_parser() -> argparse.ArgumentParser:
     _add_video_command(subparsers)
     _add_search_command(subparsers)
     _add_channel_command(subparsers)
+    _add_decide_command(subparsers)
     _add_setup_command(subparsers)
     _add_stt_check_command(subparsers)
     _add_doctor_command(subparsers)
@@ -559,6 +566,26 @@ def _add_channel_command(subparsers: argparse._SubParsersAction) -> None:
         help="Return every video uploaded in the last N days instead",
     )
     channel_parser.set_defaults(handler=commands.channel)
+
+
+def _add_decide_command(subparsers: argparse._SubParsersAction) -> None:
+    decide_parser = subparsers.add_parser(
+        "decide",
+        help="TypeSafe's decision SDK as a command: ask a decision model your own questions about images and text",
+        description=f"TypeSafe's decision SDK as a command: ask the decision model saved by `youtube setup --decisions` your own questions about each request, an image alone or the SDK's state of text and images together, and save each request's answers in the SDK's own form with their cost under .youtube-toolkit/decisions/ in the working directory; the output gives the file's path, how many requests failed, and the total cost. For a video, download its frames first with `youtube video URL --download frames --every TIME` and pass their folder.\n\n{DECIDE_EXAMPLES}",
+    )
+    decide_parser.add_argument(
+        "questions",
+        metavar="QUESTIONS",
+        help='A JSON file, or - for standard input, naming each question in the decision SDK\'s dictionary form, as {"NAME": {"type": "noul", "instructions": "..."}}. A noul question asks yes or no and answers the probability of yes; a choice question needs criteria naming its labels, as {"LABEL": "what it means" or null}, and answers the likeliest label with each label\'s probability; a score question needs criteria listing its rubric levels from the lowest and answers the expected level; a box question locates what its instructions describe, as fractions of the image\'s height and width, on the models that offer it',
+    )
+    decide_parser.add_argument(
+        "inputs",
+        nargs="+",
+        metavar="INPUT",
+        help='An image, asked about alone; a folder, whose JPEG and PNG images are each asked about alone in name order, which for downloaded frames is time order; or a JSON file listing requests, each the SDK\'s state as text, a JSON object, or a list, with each image written as {"image": "PATH"} from the working directory, as in [["FIRST frame:", {"image": "A.jpg"}, "SECOND frame:", {"image": "B.jpg"}], "TEXT"]. Images go as they are, JPEG or PNG, so smaller ones cost less',
+    )
+    decide_parser.set_defaults(handler=commands.decide)
 
 
 def _add_setup_command(subparsers: argparse._SubParsersAction) -> None:

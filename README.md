@@ -39,7 +39,7 @@ youtube doctor
 
 | Variable | Used for | Default |
 | --- | --- | --- |
-| `DECISION_API_KEY` | Picking screenshots with a decision model | |
+| `DECISION_API_KEY` | Picking screenshots, and `decide`, with a decision model | |
 | `DECISION_BASE_URL` | Any host serving TypeSafe's System One API | Vercel AI Gateway |
 | `DECISION_MODEL` | The decision model; it must read images | `perplexity/pplx-decider-flash-v1.3` |
 | `EMBEDDING_API_KEY` | Semantic search, and picking screenshots with Gemini Embedding 2 | |
@@ -70,6 +70,7 @@ youtube search "langgraph tutorial" --limit 5 --max-duration 20:00
 youtube search "reasoning models" --in-channels @OpenAI --days 30 --sort recency
 youtube search "agent memory" --semantic chunk
 youtube channel @OpenAI --last 5
+youtube decide questions.json FRAMES_FOLDER
 ```
 
 Every command and flag; an option nested inside a flag's brackets needs that flag:
@@ -92,6 +93,7 @@ youtube search QUERY ...
         [--include-channel-names TEXT ...] [--exclude-channel-names TEXT ...]
         [--include-titles TEXT ...] [--exclude-titles TEXT ...]
 youtube channel CHANNEL [--last N] [--days N]
+youtube decide QUESTIONS|- INPUT ...
 youtube setup [--embeddings] [--decisions] [--stt] [--llm]
 youtube stt-check [--cloud-test]
 youtube doctor
@@ -112,6 +114,8 @@ Run `youtube` alone in a terminal to fill in any command as a form instead: arro
 `search` covers YouTube or the channels named with `--in-channels`. It defaults to at least 10,000 views when neither view bound is supplied, and to durations from 3 minutes to 8 hours. Explicit bounds are inclusive, so `--max-views 5000` keeps videos with up to 5,000 views. Search results include a remote `thumbnail` URL when the listing or metadata provides one. It reports on stderr how many videos each rule left out. `--semantic chunk` ranks caption passages with embeddings, and `--semantic video` returns their videos.
 
 `channel` lists a channel's latest uploads: the last 10, `--last N`, or `--days N`.
+
+`decide` is TypeSafe's decision SDK as a command: it asks the decision model your own questions about each request. An image, or each image in a folder such as the frames `--download frames --every TIME` saves, is a request of its own, and a JSON file lists requests in the SDK's state form, text and images together, each image written as `{"image": "PATH"}`: `[["FIRST frame:", {"image": "A.jpg"}, "SECOND frame:", {"image": "B.jpg"}], "TEXT"]` compares two frames and asks about a text alone. The questions file names each question in the decision SDK's own form, `{"NAME": {"type": "noul", "instructions": "..."}}`, where `noul` asks yes or no, `choice` picks one of the labels its `criteria` name, `score` rates on the rubric levels its `criteria` list, and `box` locates something on the models that offer it. The answers are saved under `.youtube-toolkit/decisions/`, each request's in the SDK's form with their cost, and the output gives the file's path, how many requests failed, and the total cost. Images go as they are, so frames at `--quality 360p` cost less than at 1080p.
 
 ## Refine and translate
 

@@ -116,5 +116,5 @@ def require_vision() -> None:
     if vision_available():
         return
     raise RuntimeError(
-        "Screenshots and frame downloads need the vision extra; install youtube-toolkit[vision]"
+        "Screenshots, frame downloads, and decide need the vision extra; install youtube-toolkit[vision]"
     )

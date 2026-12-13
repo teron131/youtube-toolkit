@@ -8,7 +8,7 @@ import sys
 from typing import Any
 
 from ..execution import shown_on_stderr
-from .commands import VideosFailed
+from .commands import SomeFailed
 from .parser import build_parser
 
 
@@ -33,7 +33,7 @@ def main(argv: list[str] | None = None) -> int:
         try:
             _show(args.command, args.handler(args))
             return 0
-        except VideosFailed as exc:
+        except SomeFailed as exc:
             _show(args.command, exc.results)
             print(f"error: {exc}", file=sys.stderr)
             return 1

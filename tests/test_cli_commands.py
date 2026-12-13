@@ -10,11 +10,12 @@ from types import SimpleNamespace
 from typing import Any
 import warnings
 
+import httpx2
 import numpy as np
 from PIL import Image
 import pytest
 
-from youtube_toolkit import config, download, summary
+from youtube_toolkit import config, decisions, download, summary
 from youtube_toolkit.artifacts import Cached
 from youtube_toolkit.cli import commands, health, setup
 from youtube_toolkit.cli.__main__ import main
@@ -2244,3 +2245,112 @@ def test_channel_command_dispatches_listing_without_subcommand(
     assert build_parser().parse_args(["channel", "@OpenAI"]).last == 10
     with pytest.raises(SystemExit):
         build_parser().parse_args(["channel", "videos", "@OpenAI"])
+
+
+def test_decide_saves_each_requests_answers_in_order_and_fails_once_when_all_do(
+    monkeypatch, tmp_path, capsys
+) -> None:
+    sent = []
+
+    def host(request: httpx2.Request) -> httpx2.Response:
+        body = json.loads(request.content)
+        sent.append(body)
+        if any(asset["format"] == "png" for asset in body.get("assets", {}).values()):
+            return httpx2.Response(400, json={"message": "Unsupported image."})
+        answers = {"shown": {"type": "noul", "noul": 0.9}}
+        usage = {"input_tokens": 10, "cost": 0.00001}
+        return httpx2.Response(
+            200, json={"model": "decider", "answers": answers, "usage": usage}
+        )
+
+    client = decisions.TypeSafeClient
+    monkeypatch.setattr(
+        decisions,
+        "TypeSafeClient",
+        lambda **kwargs: client(**kwargs, transport=httpx2.MockTransport(host)),
+    )
+    monkeypatch.setenv("DECISION_API_KEY", "key")
+    monkeypatch.chdir(tmp_path)
+    frames = tmp_path / "frames"
+    frames.mkdir()
+    for name in ("0-02.jpg", "0-00.png"):
+        Image.new("RGB", (8, 8)).save(frames / name)
+    (frames / "notes.txt").write_text("not an image")
+    shot = tmp_path / "shot.jpeg"
+    Image.new("RGB", (8, 8)).save(shot)
+    questions = tmp_path / "scoreboard.json"
+    questions.write_text(
+        json.dumps({"shown": {"type": "noul", "instructions": "Is it shown?"}})
+    )
+    pair = [
+        "FIRST frame:",
+        {"image": "frames/0-02.jpg"},
+        "SECOND frame:",
+        {"image": "shot.jpeg"},
+    ]
+    (tmp_path / "pairs.json").write_text(json.dumps(["TEXT", pair]))
+
+    assert main(["decide", str(questions), "frames", str(shot), "pairs.json"]) == 1
+
+    captured = capsys.readouterr()
+    output = json.loads(captured.out)
+    saved = Path(output.pop("path"))
+    assert saved.parent == tmp_path / ".youtube-toolkit" / "decisions"
+    assert saved.name.endswith("-scoreboard.json")
+    assert output == {"requests": 5, "failed": 1, "cost_usd": pytest.approx(0.00004)}
+    answered = {
+        "answers": {"shown": {"type": "noul", "noul": 0.9}},
+        "cost_usd": 0.00001,
+    }
+    assert json.loads(saved.read_text()) == [
+        {
+            "input": [{"image": str(frames / "0-00.png")}],
+            "error": "ai-gateway.vercel.sh decision request failed: POST https://ai-gateway.vercel.sh/typesafe/v1/systemone: 400 Unsupported image.",
+        },
+        {"input": [{"image": str(frames / "0-02.jpg")}], **answered},
+        {"input": [{"image": str(shot)}], **answered},
+        {"input": "TEXT", **answered},
+        {
+            "input": [
+                "FIRST frame:",
+                {"image": str(frames / "0-02.jpg")},
+                "SECOND frame:",
+                {"image": str(shot)},
+            ],
+            **answered,
+        },
+    ]
+    assert "error: 1 of 5 requests failed" in captured.err
+    [text] = [body for body in sent if body["state"] == "TEXT"]
+    assert not text.get("assets")
+    [compared] = [
+        body
+        for body in sent
+        if isinstance(body["state"], list) and len(body["state"]) == 4
+    ]
+    # Each image goes as an asset under the reference that stands in its place.
+    assert compared["state"][0::2] == ["FIRST frame:", "SECOND frame:"]
+    assert sorted(compared["assets"]) == sorted(compared["state"][1::2])
+    assert sent[0]["questions"] == {
+        "shown": {"type": "noul", "instructions": "Is it shown?"}
+    }
+    png = str(frames / "0-00.png")
+    assert main(["decide", str(questions), png, png]) == 1
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert captured.err.count("Unsupported image.") == 1
+    assert "error: all 2 requests failed, the first with: " in captured.err
+    assert [*saved.parent.iterdir()] == [saved]
+    sent.clear()
+    (tmp_path / "missing.json").write_text(json.dumps([[{"image": "gone.jpg"}]]))
+    assert main(["decide", str(questions), "missing.json"]) == 1
+    assert "missing.json names gone.jpg, which is not a file" in capsys.readouterr().err
+    questions.write_text(
+        json.dumps({"shown": {"type": "noul", "instruction": "Is it shown?"}})
+    )
+    assert main(["decide", str(questions), str(shot)]) == 1
+    assert (
+        "question 'shown': noul.instruction: Extra inputs are not permitted"
+        in capsys.readouterr().err
+    )
+    assert sent == []

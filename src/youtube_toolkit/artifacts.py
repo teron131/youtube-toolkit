@@ -2,6 +2,7 @@
 
 - `records/NAMESPACE/` holds each raw fetch as timestamped JSON, kept as history and never read back.
 - `videos/TITLE_ID/` holds a video's part files and the results later runs reuse; the title comes first so folders sort by it, and the folder is found by the video ID at its end, so it outlives a change of title.
+- `decisions/` holds each `decide` run's answers, named like a record.
 - `tmp/` holds media needed only while a command runs.
 
 Folder and entry names share one cleanup rule with the downloads saved straight into the working directory, whose names are built here too.
@@ -96,6 +97,12 @@ def video_directory(video_id: str, title: str | None) -> Path:
     directory = videos / (f"{label}_{video_id}" if label else video_id)
     directory.mkdir(exist_ok=True)
     return directory
+
+
+def decisions_path(label: str) -> Path:
+    return (
+        _root() / "decisions" / f"{next(_record_stems(label, datetime.now(UTC)))}.json"
+    )
 
 
 def saved_video_directories() -> list[Path]:

@@ -4,7 +4,7 @@ import json
 
 import httpx2
 import pytest
-from typesafe_sdk import Noul, NoulAnswer
+from typesafe_sdk import Asset, Noul, NoulAnswer
 
 from youtube_toolkit import decisions
 from youtube_toolkit.config import DecisionConfig
@@ -77,14 +77,9 @@ def test_request_carries_typesafe_shape_and_reads_each_hosts_usage(
         monkeypatch,
         lambda _body: (200, {"model": "decider", "answers": ANSWERS, **payload}),
     )
-    [result] = decisions.decide_each(
-        config,
-        questions=QUESTIONS,
-        inputs=[
-            decisions.DecisionInput(
-                ["Transcript", "frame"], {"frame": decisions.image_asset(b"jpeg bytes")}
-            )
-        ],
+    frame = Asset(b"\xff\xd8\xff jpeg")
+    [result] = decisions.decide(
+        config, questions=QUESTIONS, requests=[["Transcript", frame]]
     )
 
     assert result == decisions.DecisionResult(
@@ -96,14 +91,14 @@ def test_request_carries_typesafe_shape_and_reads_each_hosts_usage(
     assert request.headers["TypeSafe-Danger-Zone-Images"] == "true"
     assert request.headers["Content-Type"] == "application/json"
     assert json.loads(request.content) == {
-        "state": ["Transcript", "frame"],
+        "state": ["Transcript", str(frame)],
         "model": "decider",
         "questions": {"shown": {"type": "noul", "instructions": "Is it shown?"}},
         "assets": {
-            "frame": {
+            str(frame): {
                 "type": "image",
                 "format": "jpg",
-                "data_base64": "anBlZyBieXRlcw==",
+                "data_base64": "/9j/IGpwZWc=",
             }
         },
     }
@@ -121,16 +116,26 @@ def test_request_carries_typesafe_shape_and_reads_each_hosts_usage(
 )
 def test_errors_carry_the_hosts_reason(monkeypatch, body, message) -> None:
     serve(monkeypatch, lambda _body: (400, body))
-    [row] = decisions.decide_each(
-        VERCEL, questions=QUESTIONS, inputs=[decisions.DecisionInput("s", {})]
-    )
+    [row] = decisions.decide(VERCEL, questions=QUESTIONS, requests=["s"])
 
     assert isinstance(row, decisions.DecisionError)
     assert "ai-gateway.vercel.sh decision request failed" in str(row)
     assert f"400 {message}" in str(row)
 
 
-def test_decide_each_retries_failures_once_after_the_burst_and_keeps_order(
+def test_an_image_neither_jpeg_nor_png_fails_its_request_without_sending_it(
+    monkeypatch, tmp_path
+) -> None:
+    sent = serve(monkeypatch, lambda _body: (200, {}))
+    gif = tmp_path / "frame.gif"
+    gif.write_bytes(b"GIF89a")
+    [row] = decisions.decide(VERCEL, questions=QUESTIONS, requests=[[Asset(gif)]])
+
+    assert str(row) == f"{gif} is not a JPEG or PNG image"
+    assert sent == []
+
+
+def test_decide_retries_failures_once_after_the_burst_and_keeps_order(
     monkeypatch,
 ) -> None:
     states = []
@@ -145,10 +150,8 @@ def test_decide_each_retries_failures_once_after_the_burst_and_keeps_order(
         return 200, {"model": "decider", "answers": answers, "usage": {}}
 
     serve(monkeypatch, reply)
-    rows = decisions.decide_each(
-        VERCEL,
-        questions=QUESTIONS,
-        inputs=[decisions.DecisionInput(s, {}) for s in ("ok", "flaky", "bad")],
+    rows = decisions.decide(
+        VERCEL, questions=QUESTIONS, requests=["ok", "flaky", "bad"]
     )
 
     assert rows[:2] == [
@@ -161,15 +164,11 @@ def test_decide_each_retries_failures_once_after_the_burst_and_keeps_order(
     assert sorted(states) == ["bad", "bad", "flaky", "flaky", "ok"]
 
 
-def test_decide_each_skips_the_second_round_when_every_request_fails(
+def test_decide_skips_the_second_round_when_every_request_fails(
     monkeypatch,
 ) -> None:
     sent = serve(monkeypatch, lambda _body: (401, {"message": "Invalid key"}))
-    rows = decisions.decide_each(
-        VERCEL,
-        questions=QUESTIONS,
-        inputs=[decisions.DecisionInput(s, {}) for s in ("a", "b")],
-    )
+    rows = decisions.decide(VERCEL, questions=QUESTIONS, requests=["a", "b"])
 
     assert len(sent) == 2
     assert all(isinstance(row, decisions.DecisionError) for row in rows)

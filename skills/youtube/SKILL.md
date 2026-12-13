@@ -1,6 +1,6 @@
 ---
 name: youtube
-description: Use the YouTube toolkit to search videos, list channel uploads, search comment text, read transcripts and metadata, extract visual context, scan long videos, and download videos, their sound, or their frames, for one video or many at once, with each video's results saved as files in the working directory.
+description: Use the YouTube toolkit to search videos, list channel uploads, search comment text, read transcripts and metadata, extract visual context, scan long videos, download videos, their sound, or their frames, and ask a decision model your own typed questions about images, frames, or text, for one video or many at once, with each video's results saved as files in the working directory.
 ---
 
 # YouTube
@@ -33,6 +33,7 @@ youtube search QUERY ...
         [--include-channel-names TEXT ...] [--exclude-channel-names TEXT ...]
         [--include-titles TEXT ...] [--exclude-titles TEXT ...]
 youtube channel CHANNEL [--last N] [--days N]
+youtube decide QUESTIONS|- INPUT ...
 youtube setup [--embeddings] [--decisions] [--stt] [--llm]
 youtube stt-check [--cloud-test]
 youtube doctor
@@ -228,9 +229,29 @@ youtube channel @OpenAI --days 7
 | `--last N` | Optional | 10 | Returns the latest N uploads. |
 | `--days N` | Optional | Off | Returns every upload from the last N days instead, and `--last` no longer caps the result. Uploads whose lookup fails are left out, counted under `warnings` with the first reason. |
 
+## Decide
+
+```bash
+youtube video URL_OR_ID --download frames --every 2 --start 10:00 --end 40:00 --quality 360p
+youtube decide questions.json FRAMES_FOLDER
+youtube decide questions.json requests.json
+youtube decide - IMAGE IMAGE < questions.json
+```
+
+`decide` is TypeSafe's decision SDK as a command: it asks the decision model saved with `youtube setup --decisions` your own questions about each request, which sees only what it holds. Image files, and folders whose JPEG and PNG images go in name order, which for downloaded frames is time order, make a request of each image. A JSON file lists requests in the SDK's state form, where text, objects, and images mix, each image written as `{"image": "PATH"}` from the working directory: `[["FIRST frame:", {"image": "A.jpg"}, "SECOND frame:", {"image": "B.jpg"}], "TEXT"]` compares two frames and asks about a text alone. The model tells a request's images apart only by the text before each, so label them and name those labels in the questions. Write the questions as a JSON object naming each question in the decision SDK's own dictionary form, `{"NAME": {"type": "noul", "instructions": "QUESTION"}}`:
+
+| `type` | Also takes | Answers |
+| --- | --- | --- |
+| `noul` | `instructions`: a yes-or-no question | `noul`: the probability of yes |
+| `choice` | `criteria`: `{"LABEL": "what it means", "LABEL": null}` | `choice`: the likeliest label, with its `confidence` and every label's `probabilities` |
+| `score` | `criteria`: the rubric's levels, lowest first | `score`: the expected level, counting the first as 0 and possibly between levels, with `confidence`, `probabilities`, and the `legend` |
+| `box` | `instructions`: what to find | `box`: its `top`, `bottom`, `left`, and `right` edges as fractions of the image's height and width; only some models offer it, and the rest fail the request |
+
+The answers are saved as a JSON list under `.youtube-toolkit/decisions/`, each request in the order given as its `input`, with each image's path made absolute, its `answers` keyed by question name, and `cost_usd`, or with `error` if it failed. The output gives that file's `path`, the number of `requests` and of those `failed`, and the total `cost_usd`; the command fails if any request did, and when every request fails it gives their first error alone, with no file. Images go as they are, so download frames at `--quality 360p` unless small text matters. A probability says how sure the model is, not how much there is, so rank by degree with `score`. Find where something starts or stops by reading single frames' answers in time order, with each frame's time in its name, or by asking about neighbouring frames in pairs.
+
 ## Setup
 
-Install from the toolkit's checkout with `uv run python scripts/install.py`, adding `--vision` (screenshots and frame downloads), `--embeddings`, or `--stt` as needed; vision, speech-to-text, and downloads also need `ffmpeg`.
+Install from the toolkit's checkout with `uv run python scripts/install.py`, adding `--vision` (screenshots, frame downloads, and `decide`), `--embeddings`, or `--stt` as needed; vision, speech-to-text, and downloads also need `ffmpeg`.
 
 | Command | What it does |
 | --- | --- |

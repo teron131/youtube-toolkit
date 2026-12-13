@@ -4,7 +4,7 @@ import cv2
 import numpy as np
 from PIL import Image
 import pytest
-from typesafe_sdk import NoulAnswer
+from typesafe_sdk import Asset, NoulAnswer
 
 from youtube_toolkit.config import DecisionConfig
 from youtube_toolkit.decisions import DecisionError, DecisionResult
@@ -80,8 +80,13 @@ def picture(cost=0.00001, loaded=1.0, **answers):
     return result(cost, loaded=loaded, **answers)
 
 
-def image(item, key=decisions.FRAME_ASSET) -> str:
-    return item.assets[key]["data_base64"]
+def images(request) -> tuple[bytes, ...]:
+    return tuple(bytes(part.data) for part in request if isinstance(part, Asset))
+
+
+def image(request) -> bytes:
+    (shown,) = images(request)
+    return shown
 
 
 def test_context_marks_the_frame_among_lines_within_thirty_seconds() -> None:
@@ -96,7 +101,7 @@ def test_context_marks_the_frame_among_lines_within_thirty_seconds() -> None:
 def test_speech_lifts_footage_of_what_is_described(monkeypatch, tmp_path) -> None:
     # 80 and 90 show one item, which keeps 90 for scoring higher once speech lifts it; 100 is a talking head too plain for speech to lift, 110 footage of what is described; 195 has only music near it.
     frames = [frame(tmp_path, t) for t in (80, 90, 100, 110, 195)]
-    data = [decisions._assets(item.image_path).alone["data_base64"] for item in frames]
+    data = [decisions._assets(item.image_path).alone.data for item in frames]
     pictures = {
         data[0]: picture(has_information=0.9, visual=0.2, impressive=0.3),
         data[1]: picture(has_information=0.8, visual=0.2, impressive=0.3),
@@ -108,24 +113,17 @@ def test_speech_lifts_footage_of_what_is_described(monkeypatch, tmp_path) -> Non
     same = {(data[0], data[1]): 0.9}
     asked: dict[str, list] = {}
 
-    def decide_each(config, *, questions, inputs):
+    def decide(config, *, questions, requests):
         assert config == CONFIG
         (name,) = {*questions} & {"has_information", "same_item", "illustrative"}
-        asked.setdefault(name, []).append(inputs)
+        asked.setdefault(name, []).append(requests)
         if name == "has_information":
-            return [pictures[image(item)] for item in inputs]
+            return [pictures[image(item)] for item in requests]
         if name == "same_item":
-            return [
-                result(
-                    same_item=same.get(
-                        (image(item, "first"), image(item, "second")), 0.1
-                    )
-                )
-                for item in inputs
-            ]
-        return [result(illustrative=illustrative[image(item)]) for item in inputs]
+            return [result(same_item=same.get(images(item), 0.1)) for item in requests]
+        return [result(illustrative=illustrative[image(item)]) for item in requests]
 
-    monkeypatch.setattr(decisions, "decide_each", decide_each)
+    monkeypatch.setattr(decisions, "decide", decide)
     picks, requests = rank(frames, DOCUMENT)
 
     # The picture alone would drop 110.
@@ -147,11 +145,12 @@ def test_speech_lifts_footage_of_what_is_described(monkeypatch, tmp_path) -> Non
         data[1],
         data[3],
     ]
-    assert asked["illustrative"][0][0].state[0].startswith("Chapter: Optics\n")
+    assert asked["illustrative"][0][0][0].startswith("Chapter: Optics\n")
     # The talking head drops out, so no pair includes it.
-    assert [
-        (image(item, "first"), image(item, "second")) for item in asked["same_item"][0]
-    ] == [(data[0], data[1]), (data[3], data[4])]
+    assert [images(item) for item in asked["same_item"][0]] == [
+        (data[0], data[1]),
+        (data[3], data[4]),
+    ]
     assert requests.usage == decisions.DecisionUsage(1200, 24, None, 4.8)
     assert requests.warning is None
 
@@ -167,26 +166,26 @@ def test_an_item_keeps_its_best_scored_frame_but_never_a_build_half_drawn(
         frame(tmp_path, 100),
         drawn(tmp_path, 110, [(20 + 30 * n, 120, 40 + 30 * n, 160) for n in range(9)]),
     ]
-    data = [decisions._assets(item.image_path).alone["data_base64"] for item in frames]
+    data = [decisions._assets(item.image_path).alone.data for item in frames]
     information = dict(zip(data, (0.9, 0.6, 0.8, 0.5), strict=True))
-    asked: list[tuple[str, str]] = []
+    asked: list[tuple[bytes, ...]] = []
 
-    def decide_each(config, *, questions, inputs):
+    def decide(config, *, questions, requests):
         if "same_item" not in questions:
             return [
                 picture(
                     has_information=information[image(item)], visual=0.0, impressive=0.0
                 )
-                for item in inputs
+                for item in requests
             ]
-        pairs = [(image(item, "first"), image(item, "second")) for item in inputs]
+        pairs = [images(item) for item in requests]
         asked.extend(pairs)
         return [
             result(same_item=0.9 if pair == (data[2], data[3]) else 0.0)
             for pair in pairs
         ]
 
-    monkeypatch.setattr(decisions, "decide_each", decide_each)
+    monkeypatch.setattr(decisions, "decide", decide)
     picks, _ = rank(frames)
     assert asked == [(data[1], data[2]), (data[2], data[3])]
     # 90 stands for the drawing though 80 scores higher, and 100 for its item though 110 has more drawn.
@@ -226,26 +225,26 @@ def test_a_scene_shown_again_later_is_picked_once(
 ) -> None:
     # 10 and 200 show one scene, with a different scene between them.
     frames = [frame(tmp_path, t) for t in (10, 100, 200)]
-    data = [decisions._assets(item.image_path).alone["data_base64"] for item in frames]
+    data = [decisions._assets(item.image_path).alone.data for item in frames]
     information = dict(zip(data, (0.9, 0.8, 0.85), strict=True))
-    asked: list[tuple[str, str]] = []
+    asked: list[tuple[bytes, ...]] = []
 
-    def decide_each(config, *, questions, inputs):
+    def decide(config, *, questions, requests):
         if "same_item" not in questions:
             return [
                 picture(
                     has_information=information[image(item)], visual=0.0, impressive=0.0
                 )
-                for item in inputs
+                for item in requests
             ]
-        pairs = [(image(item, "first"), image(item, "second")) for item in inputs]
+        pairs = [images(item) for item in requests]
         asked.extend(pairs)
         return [
             result(same_item=same_item if pair == (data[0], data[2]) else 0.0)
             for pair in pairs
         ]
 
-    monkeypatch.setattr(decisions, "decide_each", decide_each)
+    monkeypatch.setattr(decisions, "decide", decide)
     picks, _ = rank(frames)
     # Neighbours are compared once already, so only the far pair is a lookalike.
     assert asked == [(data[0], data[1]), (data[1], data[2]), (data[0], data[2])]
@@ -286,7 +285,7 @@ def test_a_video_where_no_frame_stays_gets_no_picks(monkeypatch, tmp_path) -> No
     frames = [frame(tmp_path, t) for t in (10, 20)]
     monkeypatch.setattr(
         decisions,
-        "decide_each",
+        "decide",
         lambda *_args, **_kwargs: [picture(visual=0.0), picture(visual=0.0)],
     )
     picks, _ = rank(frames)
@@ -301,15 +300,15 @@ def test_a_few_failed_requests_cost_their_frames_but_more_fail_the_ranking(
     shown = picture(has_information=0.9, visual=0.0, impressive=0.0)
     same_item_steps: list[int] = []
 
-    def decide_each(config, *, questions, inputs):
+    def decide(config, *, questions, requests):
         if "same_item" in questions:
             # Only the neighbours' step, the first to ask same_item, loses a request.
-            same_item_steps.append(len(inputs))
+            same_item_steps.append(len(requests))
             first = failed if len(same_item_steps) == 1 else result(same_item=0.0)
-            return [first, *[result(same_item=0.0)] * (len(inputs) - 1)]
-        return [failed, *[shown] * (len(inputs) - 1)]
+            return [first, *[result(same_item=0.0)] * (len(requests) - 1)]
+        return [failed, *[shown] * (len(requests) - 1)]
 
-    monkeypatch.setattr(decisions, "decide_each", decide_each)
+    monkeypatch.setattr(decisions, "decide", decide)
     picks, requests = rank(frames)
     assert sorted(pick.timestamp_seconds for pick, _ in picks) == list(range(1, 20))
     assert requests.warning == (
@@ -319,7 +318,7 @@ def test_a_few_failed_requests_cost_their_frames_but_more_fail_the_ranking(
 
     monkeypatch.setattr(
         decisions,
-        "decide_each",
+        "decide",
         lambda *_args, **_kwargs: [failed, failed, failed, *[shown] * 17],
     )
     with pytest.raises(DecisionError, match=r"3 of 20 frame requests failed.*HTTP 503"):

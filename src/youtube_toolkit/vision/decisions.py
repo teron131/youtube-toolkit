@@ -13,16 +13,10 @@ from typing import TYPE_CHECKING
 
 import numpy as np
 from PIL import Image
-from typesafe_sdk import Answer, Noul, NoulAnswer
+from typesafe_sdk import Answer, Asset, Content, Noul, NoulAnswer
 
 from ..config import DecisionConfig
-from ..decisions import (
-    DecisionError,
-    DecisionInput,
-    DecisionResult,
-    decide_each,
-    image_asset,
-)
+from ..decisions import DecisionError, DecisionResult, decide
 from ..execution import step
 from .pixels import builds_on, edges, small_gray
 from .text import SOUND_ANNOTATION
@@ -35,7 +29,6 @@ if TYPE_CHECKING:
 
 CONTEXT_SECONDS = 30
 MARKER = "[THE FRAME APPEARS HERE]"
-FRAME_ASSET = "frame"
 # A frame asked about alone answers as it does at COMPARED_SIZE down to ALONE_SIZE, for fewer tokens and quicker replies, and below it leaves text unread; two frames compared any smaller than COMPARED_SIZE are judged the same item less often, which splits items.
 ALONE_SIZE = (480, 270)
 COMPARED_SIZE = (640, 360)
@@ -90,8 +83,8 @@ CONTEXT_QUESTIONS = {
 
 @dataclass(frozen=True, slots=True)
 class FrameAssets:
-    alone: dict[str, str]
-    compared: dict[str, str]
+    alone: Asset
+    compared: Asset
 
 
 @dataclass(frozen=True, slots=True)
@@ -131,16 +124,18 @@ class DecisionRequests:
     def ask(
         self,
         questions: dict[str, Noul],
-        inputs: list[DecisionInput],
+        requests: list[Content],
         noun: str,
         consequence: str,
     ) -> list[dict[str, float] | None]:
-        """Each input's answers as probabilities, None where its request failed."""
-        if inputs:
-            step("sending %s requests to %s: %d", noun, self._config.model, len(inputs))
+        """Each request's answers as probabilities, None where it failed."""
+        if requests:
+            step(
+                "sending %s requests to %s: %d", noun, self._config.model, len(requests)
+            )
         rows = (
-            decide_each(self._config, questions=questions, inputs=inputs)
-            if inputs
+            decide(self._config, questions=questions, requests=requests)
+            if requests
             else []
         )
         errors = [row for row in rows if isinstance(row, DecisionError)]
@@ -186,7 +181,7 @@ def judge_pictures(
     """FRAME_QUESTIONS for each frame alone, None where its request failed, which leaves the frame out."""
     return requests.ask(
         FRAME_QUESTIONS,
-        [DecisionInput([FRAME_ASSET], {FRAME_ASSET: asset.alone}) for asset in assets],
+        [[asset.alone] for asset in assets],
         "frame",
         "so those frames were left out of the ranking",
     )
@@ -222,10 +217,7 @@ def judge_speech(
                 speech[index] = _context(document, timestamp, lines)
     illustrations = requests.ask(
         CONTEXT_QUESTIONS,
-        [
-            DecisionInput([text, FRAME_ASSET], {FRAME_ASSET: assets[index].alone})
-            for index, text in speech.items()
-        ],
+        [[text, assets[index].alone] for index, text in speech.items()],
         "speech",
         "so those frames were scored by their picture alone",
     )
@@ -410,19 +402,16 @@ def _assets(path: Path) -> FrameAssets:
     return FrameAssets(_jpeg(original, ALONE_SIZE), _jpeg(original, COMPARED_SIZE))
 
 
-def _jpeg(image: Image.Image, size: tuple[int, int]) -> dict[str, str]:
+def _jpeg(image: Image.Image, size: tuple[int, int]) -> Asset:
     small = image.copy()
     small.thumbnail(size)
     buffer = io.BytesIO()
     small.save(buffer, "JPEG", quality=85)
-    return image_asset(buffer.getvalue())
+    return Asset(buffer.getvalue())
 
 
-def _pair(first: FrameAssets, second: FrameAssets) -> DecisionInput:
-    return DecisionInput(
-        ["FIRST frame:", "first", "SECOND frame:", "second"],
-        {"first": first.compared, "second": second.compared},
-    )
+def _pair(first: FrameAssets, second: FrameAssets) -> Content:
+    return ["FIRST frame:", first.compared, "SECOND frame:", second.compared]
 
 
 def _lookalikes(
