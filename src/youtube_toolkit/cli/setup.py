@@ -1,28 +1,133 @@
-"""`youtube setup`, which reads keys at hidden prompts and saves only after every prompt succeeds."""
+"""Settings shared by the terminal editor and `youtube setup`, whose prompts commit together after the last answer."""
 
 from __future__ import annotations
 
 import argparse
+from dataclasses import dataclass
 import getpass
 import sys
 from urllib.parse import urlsplit
 import warnings
 
 from .. import config
-from ..config import (
-    DEFAULT_DECISION_BASE_URL,
-    DEFAULT_DECISION_MODEL,
-    DEFAULT_EMBEDDING_BASE_URL,
-    DEFAULT_EMBEDDING_CONCURRENCY,
-    DEFAULT_EMBEDDING_DIMENSIONS,
-    DEFAULT_EMBEDDING_MODEL,
-    DEFAULT_LLM_BASE_URL,
-    DEFAULT_LLM_MODEL,
-    DEFAULT_LOCAL_EMBEDDING_MODEL,
-    DEFAULT_LOCAL_STT_MODEL,
-    DEFAULT_STT_PROVIDER,
-)
 from ..stt import PROVIDERS
+
+
+@dataclass(frozen=True, slots=True)
+class Setting:
+    name: str
+    label: str
+    default: str = ""
+    provider: str = ""
+
+    @property
+    def secret(self) -> bool:
+        return self.name.endswith("_API_KEY")
+
+    def applies_to(self, provider: str) -> bool:
+        return not self.provider or self.provider == provider
+
+    def hint(self, current: str) -> str | None:
+        """Only a key reference may be shown verbatim. Endpoints can carry credentials too."""
+        if self.secret and current and not config.KEY_REFERENCE.fullmatch(current):
+            return None
+        if current and self.name.endswith("_BASE_URL"):
+            try:
+                endpoint = urlsplit(current)
+            except ValueError:
+                return None
+            if endpoint.username is not None or endpoint.query or endpoint.fragment:
+                return None
+        return current or self.default
+
+    def apply(self, settings: dict[str, str], value: str | None) -> None:
+        """None removes the saved value. A blank answer keeps and validates the current value."""
+        if value is None:
+            settings.pop(self.name, None)
+            return
+        self._validate(value or settings.get(self.name, self.default))
+        if value:
+            settings[self.name] = value
+
+    def _validate(self, value: str) -> None:
+        if self.name == "STT_PROVIDER" and value not in PROVIDERS:
+            raise ValueError(f"STT_PROVIDER must be one of {', '.join(PROVIDERS)}")
+        if self.name.endswith("_BASE_URL"):
+            config.check_http_url(self.name, value)
+        if self.name in ("EMBEDDING_DIMENSIONS", "EMBEDDING_CONCURRENCY"):
+            config.parse_positive_int(self.name, value)
+
+
+@dataclass(frozen=True, slots=True)
+class Group:
+    label: str
+    description: str
+    fields: tuple[Setting, ...]
+
+
+GROUPS = {
+    "embeddings": Group(
+        "Embeddings",
+        "Search and vision use the local embedding model without an API key.",
+        (
+            Setting("EMBEDDING_API_KEY", "API key"),
+            Setting(
+                "EMBEDDING_BASE_URL", "Base URL", config.DEFAULT_EMBEDDING_BASE_URL
+            ),
+            Setting("EMBEDDING_MODEL", "Model", config.DEFAULT_EMBEDDING_MODEL),
+            Setting(
+                "EMBEDDING_DIMENSIONS",
+                "Dimensions",
+                str(config.DEFAULT_EMBEDDING_DIMENSIONS),
+            ),
+            Setting(
+                "EMBEDDING_CONCURRENCY",
+                "Concurrency",
+                str(config.DEFAULT_EMBEDDING_CONCURRENCY),
+            ),
+            Setting(
+                "EMBEDDING_LOCAL_MODEL",
+                "Local model",
+                config.DEFAULT_LOCAL_EMBEDDING_MODEL,
+            ),
+        ),
+    ),
+    "decisions": Group(
+        "Decisions",
+        "Decision models rank vision frames ahead of embeddings. Use a TypeSafe System One host such as Vercel AI Gateway or OpenRouter (https://openrouter.ai/api).",
+        (
+            Setting("DECISION_API_KEY", "API key"),
+            Setting("DECISION_BASE_URL", "Base URL", config.DEFAULT_DECISION_BASE_URL),
+            Setting("DECISION_MODEL", "Model", config.DEFAULT_DECISION_MODEL),
+        ),
+    ),
+    "stt": Group(
+        "Speech to text",
+        "Transcribe with a provider or use an installed local model without a key.",
+        (
+            Setting("STT_PROVIDER", "Provider", config.DEFAULT_STT_PROVIDER),
+            *(
+                Setting(provider.api_key_env, "API key", provider=name)
+                for name, provider in PROVIDERS.items()
+            ),
+            Setting("STT_LOCAL_MODEL", "Local model", config.DEFAULT_LOCAL_STT_MODEL),
+        ),
+    ),
+    "llm": Group(
+        "Language model",
+        "Refine and translate transcripts or write summaries with any OpenAI-compatible chat API. The default is Vercel AI Gateway.",
+        (
+            Setting("LLM_API_KEY", "API key"),
+            Setting("LLM_BASE_URL", "Base URL", config.DEFAULT_LLM_BASE_URL),
+            Setting("LLM_MODEL", "Model", config.DEFAULT_LLM_MODEL),
+        ),
+    ),
+}
+
+
+def key_is_set(settings: dict[str, str], name: str) -> bool:
+    """Count key references as configured even when their variables will be set in a later shell."""
+    return bool(settings.get(name) or config.environment_overrides([name]))
 
 
 def run_setup(args: argparse.Namespace) -> dict[str, object]:
@@ -32,7 +137,7 @@ def run_setup(args: argparse.Namespace) -> dict[str, object]:
             "Run `youtube setup` in an interactive terminal to enter keys securely"
         )
     settings = config.read_config()
-    configure_all = not (args.embeddings or args.decisions or args.stt or args.llm)
+    selected = [group for name, group in GROUPS.items() if getattr(args, name)]
     print(
         f"YouTube Toolkit settings: {config.config_path()}\n"
         "Enter keeps saved values; '-' removes a saved value.\n"
@@ -41,14 +146,8 @@ def run_setup(args: argparse.Namespace) -> dict[str, object]:
         file=sys.stderr,
     )
     try:
-        if configure_all or args.embeddings:
-            _setup_embeddings(settings)
-        if configure_all or args.decisions:
-            _setup_decisions(settings)
-        if configure_all or args.stt:
-            _setup_stt(settings)
-        if configure_all or args.llm:
-            _setup_llm(settings)
+        for group in selected or GROUPS.values():
+            _prompt_group(settings, group)
     except (EOFError, KeyboardInterrupt) as error:
         raise ValueError("Setup cancelled; no settings were saved") from error
     except getpass.GetPassWarning as error:
@@ -67,101 +166,33 @@ def run_setup(args: argparse.Namespace) -> dict[str, object]:
     return {"config_path": str(path), "saved_settings": list(settings)}
 
 
-def _setup_embeddings(settings: dict[str, str]) -> None:
-    print(
-        "\nEmbeddings for semantic search and vision: the API when its key is set, otherwise the local model.",
-        file=sys.stderr,
-    )
-    _prompt(settings, "EMBEDDING_API_KEY", secret=True)
-    if _is_set(settings, "EMBEDDING_API_KEY"):
-        _prompt(settings, "EMBEDDING_BASE_URL", DEFAULT_EMBEDDING_BASE_URL)
-        _prompt(settings, "EMBEDDING_MODEL", DEFAULT_EMBEDDING_MODEL)
-        _prompt(settings, "EMBEDDING_DIMENSIONS", str(DEFAULT_EMBEDDING_DIMENSIONS))
-        _prompt(settings, "EMBEDDING_CONCURRENCY", str(DEFAULT_EMBEDDING_CONCURRENCY))
-        config.check_http_url(
-            "EMBEDDING_BASE_URL",
-            settings.get("EMBEDDING_BASE_URL", DEFAULT_EMBEDDING_BASE_URL),
-        )
-        for name in ("EMBEDDING_DIMENSIONS", "EMBEDDING_CONCURRENCY"):
-            if (value := settings.get(name)) is not None:
-                config.parse_positive_int(name, value)
-    _prompt(settings, "EMBEDDING_LOCAL_MODEL", DEFAULT_LOCAL_EMBEDDING_MODEL)
+def _prompt_group(settings: dict[str, str], group: Group) -> None:
+    print(f"\n{group.description}", file=sys.stderr)
+    use_api = True
+    for field in group.fields:
+        name = field.name
+        if name == "STT_PROVIDER":
+            print(f"Providers: {', '.join(PROVIDERS)}", file=sys.stderr)
+        if not field.applies_to(
+            settings.get("STT_PROVIDER", config.DEFAULT_STT_PROVIDER)
+        ):
+            continue
+        if not use_api and not name.endswith("_LOCAL_MODEL"):
+            continue
+        _prompt(settings, field)
+        if field.secret:
+            use_api = key_is_set(settings, name)
 
 
-def _setup_decisions(settings: dict[str, str]) -> None:
-    print(
-        "\nDecision models rank vision frames ahead of embeddings, through any host that takes TypeSafe's System One requests: Vercel AI Gateway by default, or OpenRouter at https://openrouter.ai/api.",
-        file=sys.stderr,
-    )
-    _prompt(settings, "DECISION_API_KEY", secret=True)
-    if not _is_set(settings, "DECISION_API_KEY"):
-        return
-    _prompt(settings, "DECISION_BASE_URL", DEFAULT_DECISION_BASE_URL)
-    _prompt(settings, "DECISION_MODEL", DEFAULT_DECISION_MODEL)
-    config.check_http_url(
-        "DECISION_BASE_URL",
-        settings.get("DECISION_BASE_URL", DEFAULT_DECISION_BASE_URL),
-    )
-
-
-def _setup_stt(settings: dict[str, str]) -> None:
-    print(
-        f"\nSpeech-to-text for videos without captions: the provider's API when its key is set, otherwise the local model. Providers: {', '.join(PROVIDERS)}.",
-        file=sys.stderr,
-    )
-    _prompt(settings, "STT_PROVIDER", DEFAULT_STT_PROVIDER)
-    name = settings.get("STT_PROVIDER", DEFAULT_STT_PROVIDER)
-    if name not in PROVIDERS:
-        raise ValueError(f"STT_PROVIDER must be one of {', '.join(PROVIDERS)}")
-    _prompt(settings, PROVIDERS[name].api_key_env, secret=True)
-    _prompt(settings, "STT_LOCAL_MODEL", DEFAULT_LOCAL_STT_MODEL)
-
-
-def _setup_llm(settings: dict[str, str]) -> None:
-    print(
-        "\nLLM for `youtube video --transcript --refine` and `--translate`, and `youtube video --summary`: any OpenAI-compatible chat API, Vercel AI Gateway by default.",
-        file=sys.stderr,
-    )
-    _prompt(settings, "LLM_API_KEY", secret=True)
-    if not _is_set(settings, "LLM_API_KEY"):
-        return
-    _prompt(settings, "LLM_BASE_URL", DEFAULT_LLM_BASE_URL)
-    _prompt(settings, "LLM_MODEL", DEFAULT_LLM_MODEL)
-    config.check_http_url(
-        "LLM_BASE_URL", settings.get("LLM_BASE_URL", DEFAULT_LLM_BASE_URL)
-    )
-
-
-def _is_set(settings: dict[str, str], name: str) -> bool:
-    """An API's other settings apply only once its key is saved or in the environment, so setup skips them otherwise and leaves any saved ones as they are."""
-    return bool(settings.get(name) or config.environment_overrides([name]))
-
-
-def _prompt(
-    settings: dict[str, str], name: str, default: str = "", *, secret: bool = False
-) -> None:
-    current = settings.get(name, "")
-    label = current or default
-    if secret and not config.KEY_REFERENCE.fullmatch(current):
-        label = "saved" if current else "not saved"
-    elif current and name.endswith("_BASE_URL"):
-        # A malformed saved endpoint must still be replaceable without printing it.
-        try:
-            endpoint = urlsplit(current)
-        except ValueError:
-            label = "saved"
-        else:
-            if endpoint.username is not None or endpoint.query or endpoint.fragment:
-                label = "saved"
-    prompt = f"{name} [{label}]: "
-    if secret:
+def _prompt(settings: dict[str, str], field: Setting) -> None:
+    name = field.name
+    hint = field.hint(settings.get(name, ""))
+    prompt = f"{name} [{'saved' if hint is None else hint or 'not saved'}]: "
+    if field.secret:
         with warnings.catch_warnings():
             warnings.simplefilter("error", getpass.GetPassWarning)
             value = getpass.getpass(prompt, stream=sys.stderr).strip()
     else:
         print(prompt, end="", file=sys.stderr, flush=True)
         value = input().strip()
-    if value == "-":
-        settings.pop(name, None)
-    elif value:
-        settings[name] = value
+    field.apply(settings, None if value == "-" else value)

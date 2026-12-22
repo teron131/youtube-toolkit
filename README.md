@@ -32,7 +32,9 @@ youtube setup --decisions
 youtube doctor
 ```
 
-`youtube setup` saves keys and model settings, or one group with `--embeddings`, `--decisions`, `--stt`, or `--llm`; keys are entered at hidden prompts. Settings live in a user-only `.env` under `~/Library/Application Support/youtube-toolkit/` on macOS, `~/.config/youtube-toolkit/` on Linux, or `%APPDATA%/youtube-toolkit/` on Windows, and environment variables override them. `youtube doctor` checks readiness without the network.
+Run `youtube` and open **Setup** to edit one section at a time. Key entry is masked. **Save** (Ctrl+S) applies only the visible settings. Blank fields keep their values, **Remove** marks a saved value for deletion, and **Discard** (Esc) cancels your edits in that section.
+
+For terminal prompts, run `youtube setup` for all settings or choose groups with `--embeddings`, `--decisions`, `--stt`, or `--llm`. Both interfaces save to a user-only `.env` under `~/Library/Application Support/youtube-toolkit/` on macOS, `~/.config/youtube-toolkit/` on Linux, or `%APPDATA%/youtube-toolkit/` on Windows. Saved keys work on the next command without a restart. Shell variables take precedence, so if you changed your shell profile, relaunch `youtube` in a new terminal. `youtube doctor` checks readiness without the network.
 
 > [!TIP]
 > Any `*_API_KEY` setting can hold another variable's name instead of a key: enter `AI_GATEWAY_API_KEY` at the prompt to reuse that variable's value, read each time a command runs, so the key itself is never stored in the settings file.
@@ -101,7 +103,13 @@ youtube doctor
 
 Commands print JSON to stdout and each step as it starts to stderr, and `--help` lists each command's options.
 
-Run `youtube` alone in a terminal to fill in any command as a form instead: arrows move between options, space ticks them, and an option that needs a part stays greyed out under it until the part is ticked. The command the form adds up to shows at the bottom, along with the reason the command would refuse it, if any, and ctrl+r runs it. A run streams its progress and then lists what it saved beside a preview: transcripts and summaries as Markdown, metadata, comments, and screenshot picks as pages to read, with their JSON a key away and each comment copied on its own, and screenshots as thumbnails, each under a link that opens its folder in Finder, with keys to copy it, open it, or see it in Quick Look. A search or channel lists the videos it found instead, any of which can be taken into the video form. The library tab lists the videos that earlier runs in the same folder saved, and opens what is saved for each in the same view without fetching anything.
+Run `youtube` alone for the terminal interface. In **Video**, paste a URL or ID and add the outputs you want. With no outputs selected, Run shows the video's details. Removing an output keeps its draft but omits its options from the command. Shared options stay active as long as another selected output uses them.
+
+Move with the arrows, toggle with Space, and press F1 for the focused option's help. The command stays visible below the form. **Copy CLI** copies it with shell quoting, and Ctrl+R runs it. Esc cancels a running command or returns to your edits after it finishes.
+
+**Search** groups optional filters by topic. **Channel** lists uploads by count or date range. Select a result and press Enter to take it into Video. **Library** filters videos saved in this folder by title and opens their results without fetching anything. **Checks** contains `doctor` and `stt-check`. The standalone `youtube decide` command stays on the command line.
+
+Results show transcripts and summaries as Markdown, metadata, comments, and screenshot picks as readable pages with their JSON a key away, and screenshots as thumbnails. Copy individual comments, open a file or its folder, or preview it with Quick Look.
 
 `video` is modular: each part flag saves its part as a file and adds the file's path to the output, keyed by part, with a few facts such as its length in characters, so the output stays short however long the content; any mix of parts shares one metadata fetch, and without flags it returns the metadata alone. Several videos, apart by spaces, commas, or lines, come back as a list, each with its own parts, or with its error while the others go on and the command fails in the end. The files live under `.youtube-toolkit/` in the working directory, which Git ignores: each video's parts in `videos/TITLE_ID/`, and every raw response from YouTube in `records/`. Transcripts, rewrites, summaries, and screenshot picks made earlier with the same options come back without fetching or paying again, marked `reused`, and `--fresh` makes every part of the call afresh.
 

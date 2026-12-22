@@ -1,46 +1,119 @@
 """Build terminal fields from argparse actions and turn the selected values back into command arguments.
 
-A shared option follows its last parent and becomes available when any applicable parent is active.
+An output owns a single set of options. Removing it hides its draft and omits its arguments until it is added again.
 """
 
 from __future__ import annotations
 
 import argparse
+from collections.abc import Iterator
 from dataclasses import dataclass
 import re
 from typing import ClassVar, Literal
 
-from textual import events, on
+from textual import on
 from textual.app import ComposeResult
 from textual.binding import Binding, BindingType
-from textual.containers import Horizontal, VerticalScroll
+from textual.containers import Horizontal, ItemGrid, VerticalScroll
 from textual.message import Message
-from textual.widgets import Button, Checkbox, Input, Label, Select, Static
+from textual.widget import Widget
+from textual.widgets import Button, Checkbox, Collapsible, Input, Label, Select, Static
 
-from ..options import any_of
+from ...search import resolve_request
+from ..options import (
+    DOWNLOAD_KIND_OPTIONS,
+    PART_OPTIONS,
+    check_video_options,
+    search_request,
+)
 
-type PartOptions = dict[tuple[str, ...], tuple[str, ...]]
-type PartValues = dict[str, tuple[str, ...]]
-FieldKind = Literal["switch", "negated_switch", "switch_value", "value", "list"]
-ACRONYMS = frozenset({"llm", "stt", "url"})
-# The default a help text states in parentheses, when it is a short value: "Rows (1-6; default: 3)" → "3"; longer defaults are sentences that only the help panel has room for.
+type FieldKind = Literal["switch", "switch_value", "value", "list"]
+OUTPUTS = ("transcript", "summary", "vision", "download", "comments", "metadata")
+SWITCH_CHOICES = {
+    "stt": ("Captions first", "Speech to text"),
+    "timestamps": ("Sentences", "Timecodes"),
+}
+LABELS = {
+    "video_refs": "URL",
+    "vision": "Screenshots",
+    "stt": "Source",
+    "translate": "Translate to",
+    "timestamp_annotation": "Hide timestamps",
+    "fresh": "Fetch again",
+    "refine": "Refine text",
+    "timestamps": "Layout",
+    "cloud_test": "Billable cloud test",
+    "last": "Latest videos",
+    "days": "Within days",
+    "channels": "Channels",
+    "semantic": "Semantic ranking",
+    "sort": "Order by",
+    "include_channel": "Include channels",
+    "exclude_channel": "Exclude channels",
+    "include_title": "Include titles",
+    "exclude_title": "Exclude titles",
+    "uploaded_within_days": "Within days",
+}
+PLACEHOLDERS = {
+    "video_refs": "Paste a YouTube URL or video ID",
+    "queries": "Search YouTube",
+    "channel_ref": "@handle, channel URL or ID",
+    "channels": "All channels",
+    "translate": "English",
+    "summary": "Original language",
+    "comments": "All comments or filter by text",
+    "days": "Optional",
+    "semantic": "Off",
+    "output": "Automatic filename",
+    "batch": "CSV file (optional)",
+    "start": "Beginning",
+    "end": "End of video",
+    "at": "1:15, 2:30, …",
+    "every": "Seconds or change",
+}
+# Index the same option groups the CLI validates so the UI and parser agree on when a field applies.
+PARENTS = {
+    name: parents for parents, options in PART_OPTIONS.items() for name in options
+}
+# A short default in a help string becomes the placeholder, as in "Rows (1-6; default: 3)" → "3".
 HELP_DEFAULT = re.compile(r"default: ([^;)]{1,10})\)")
 
 
 @dataclass(frozen=True, slots=True)
 class Field:
-    """`parents` are the parts of which at least one must be on for the option to apply, none for a part or a free option; `values` are the parent's values it applies to, none for any."""
+    """An option needs any one of its parent outputs. Only download options restrict the parent's value."""
 
     action: argparse.Action
     parents: tuple[str, ...]
     values: tuple[str, ...]
-    label: str
+
+    @property
+    def name(self) -> str:
+        return self.action.dest
+
+    @property
+    def label(self) -> str:
+        if self.name in LABELS:
+            return LABELS[self.name]
+        # --min-views → Min views. Positional arguments use the parser's metavar.
+        label = self.flag or self.action.metavar or self.name
+        return (
+            str(label)
+            .removeprefix("--")
+            .replace("-", " ")
+            .replace("_", " ")
+            .capitalize()
+        )
+
+    def matches_output(self, selected: dict[str, str]) -> bool:
+        return any(
+            part in selected and (not self.values or selected[part] in self.values)
+            for part in self.parents
+        )
 
     @property
     def kind(self) -> FieldKind:
         action = self.action
-        if isinstance(action, argparse.BooleanOptionalAction):
-            return "negated_switch"
         if action.nargs == 0:
             return "switch"
         if action.nargs == "?":
@@ -55,7 +128,11 @@ class Field:
         strings = self.action.option_strings
         if not strings:
             return None
-        return strings[-1] if self.kind == "negated_switch" else strings[0]
+        return (
+            strings[-1]
+            if isinstance(self.action, argparse.BooleanOptionalAction)
+            else strings[0]
+        )
 
     def usage(self) -> str:
         metavar = str(self.action.metavar or self.action.dest.upper())
@@ -64,7 +141,7 @@ class Field:
         if self.flag is None:
             return metavar
         match self.kind:
-            case "switch" | "negated_switch":
+            case "switch":
                 return self.flag
             case "switch_value":
                 return f"{self.flag} [{metavar}]"
@@ -78,39 +155,31 @@ class Field:
         return text % vars(self.action) if "%(" in text else text
 
 
-def command_fields(
-    parser: argparse.ArgumentParser,
-    part_options: PartOptions,
-    part_values: PartValues,
-) -> list[Field]:
-    """Fields in parser order, except that an option whose parts are not all placed yet waits until the last of them is."""
-    parents_of = {
-        option: parts for parts, options in part_options.items() for option in options
-    }
-    placed: set[str] = set()
-    waiting: list[Field] = []
-    fields: list[Field] = []
+def _fields(parser: argparse.ArgumentParser, *, video: bool) -> Iterator[Field]:
+    """Defer a shared option until its last parent, preserving parser order among deferred options."""
     # argparse keeps its actions only on the private `_actions`; -h's default is SUPPRESS.
-    for action in parser._actions:
-        if action.default == argparse.SUPPRESS:
+    actions = [
+        action for action in parser._actions if action.default != argparse.SUPPRESS
+    ]
+    positions = {action.dest: index for index, action in enumerate(actions)}
+    pending: dict[str, list[Field]] = {}
+    for action in actions:
+        name = action.dest
+        parents = PARENTS.get(name, ()) if video else ()
+        values = DOWNLOAD_KIND_OPTIONS.get(name, ()) if video else ()
+        field = Field(action, parents, values)
+        last = max((name, *parents), key=positions.__getitem__)
+        if last != name:
+            pending.setdefault(last, []).append(field)
             continue
-        field = Field(
-            action,
-            parents_of.get(action.dest, ()),
-            part_values.get(action.dest, ()),
-            _label(action),
-        )
-        placed.add(action.dest)
-        (fields if placed.issuperset(field.parents) else waiting).append(field)
-        ready = [item for item in waiting if placed.issuperset(item.parents)]
-        fields.extend(ready)
-        waiting = [item for item in waiting if item not in ready]
-    return fields
+        yield field
+        yield from pending.pop(name, [])
 
 
 class Toggle(Checkbox, inherit_bindings=False):
     """Both Enter and Space toggle the switch, but the footer advertises Space."""
 
+    BUTTON_INNER = "✓"
     BINDINGS: ClassVar[list[BindingType]] = [
         Binding("enter,space", "toggle_button", "Toggle", key_display="space")
     ]
@@ -125,66 +194,55 @@ class Choice(Select[str], inherit_bindings=False):
 
 
 class FieldRow(Horizontal):
-    def __init__(self, field: Field) -> None:
-        super().__init__(classes="nested" if field.parents else "")
+    """Output headers are included by Add and Remove. Ordinary switches use a checkbox."""
+
+    def __init__(self, field: Field, *, output: bool = False) -> None:
         self.field = field
-        kind = field.kind
-        self.checkbox = (
-            Toggle(field.label, compact=True)
-            if kind in ("switch", "negated_switch", "switch_value")
-            else None
-        )
-        self.entry = (
-            None if kind in ("switch", "negated_switch") else _value_widget(field)
-        )
+        self.output = output
+        role = "output" if output else "source" if field.flag is None else "option"
+        super().__init__(id=f"field-{field.name}", classes=role)
+        self.entry = _value_widget(field)
+        self.checkbox = None
+        if not output and (self.entry is None or field.kind == "switch_value"):
+            self.checkbox = Toggle(field.label, compact=True)
+        self.display = not output
 
     def compose(self) -> ComposeResult:
-        if self.checkbox is None:
-            yield Label(self.field.label, classes="name")
-        else:
+        if self.output:
+            yield Label(f"▾ {self.field.label}", classes="name")
+        elif self.checkbox is not None:
             yield self.checkbox
+        else:
+            yield Label(self.field.label, classes="name")
         if self.entry is not None:
             yield self.entry
-
-    @property
-    def is_on(self) -> bool:
-        return self.checkbox is not None and self.checkbox.value
-
-    def sync(self) -> None:
-        """A switch's value applies only while the switch is on."""
-        if self.checkbox is not None and self.entry is not None:
-            self.entry.disabled = not self.checkbox.value
-
-    def fill(self, value: str) -> None:
-        if isinstance(self.entry, Input):
-            self.entry.value = value
+        if self.output:
+            yield Button("Remove", name=self.field.name, classes="remove", compact=True)
 
     def arguments(self) -> list[str]:
+        if not self.display or (self.checkbox is not None and not self.checkbox.value):
+            return []
         flag = self.field.flag
+        value = self.value()
         match self.field.kind:
-            case "switch" | "negated_switch":
-                return [flag] if flag and self.is_on else []
+            case "switch":
+                assert flag is not None
+                return [] if value == "off" else [flag]
             case "switch_value":
-                if not (flag and self.is_on):
-                    return []
-                value = self.value()
+                assert flag is not None
                 return (
                     [flag] if value in ("", self.field.action.const) else [flag, value]
                 )
             case "value":
-                value = self.value()
                 if not value:
                     return []
                 return [value] if flag is None else [flag, value]
             case "list":
-                items = [item.strip() for item in self.value().split(",")]
-                items = [item for item in items if item]
-                if not items:
-                    return []
-                return items if flag is None else [flag, *items]
+                # A comma separates entries, including times such as "1:30, 2:00" → ["1:30", "2:00"].
+                items = [item for item in map(str.strip, value.split(",")) if item]
+                return [flag, *items] if flag and items else items
 
     def value(self) -> str:
-        """What is typed or chosen, whether or not the row is enabled; empty for a switch."""
         match self.entry:
             case Input() as widget:
                 return widget.value.strip()
@@ -195,70 +253,177 @@ class FieldRow(Horizontal):
 
 
 class CommandForm(VerticalScroll, inherit_bindings=False):
-    """One subcommand's options as rows, ending in a Run button; up and down move between rows rather than scroll, and focus scrolls the focused row into view.
-
-    Left and right switch commands, except in a text field, whose own bindings keep them for the cursor.
-    """
+    """Keep a draft per command. Shared flags appear once, after the last output they apply to."""
 
     can_focus = False
     BINDINGS: ClassVar[list[BindingType]] = [
         Binding("up", "app.focus_previous", "Move", show=False),
         Binding("down", "app.focus_next", "Move", key_display="↑↓"),
-        Binding("left", "screen.switch_command(-1)", "Command", show=False),
-        Binding("right", "screen.switch_command(1)", "Command", key_display="←→"),
+        Binding("left", "screen.switch_command(-1)", "Tab", show=False),
+        Binding("right", "screen.switch_command(1)", "Tab", key_display="←→"),
     ]
 
     class Changed(Message):
-        """Any value changed, which may also have enabled or disabled rows."""
+        """Rebuild the preview after an edit or a change of outputs."""
 
-    class Focused(Message):
-        """`field` is None when the focus is on the Run button."""
-
-        def __init__(self, field: Field | None) -> None:
-            super().__init__()
-            self.field = field
-
-    def __init__(
-        self,
-        command: str,
-        parser: argparse.ArgumentParser,
-        part_options: PartOptions,
-        part_values: PartValues,
-    ) -> None:
-        super().__init__(classes="form")
+    def __init__(self, command: str, parser: argparse.ArgumentParser) -> None:
+        super().__init__(id=f"{command}-form")
         self.command = command
-        self.fields = command_fields(parser, part_options, part_values)
+        self._parser = parser
+        self._parser.exit_on_error = False
+        video = command == "video"
+        self._rows = {
+            field.name: FieldRow(field, output=video and field.name in OUTPUTS)
+            for field in _fields(parser, video=video)
+        }
+        self._shared = {
+            options[0]: Static(classes="shared")
+            for parents, options in PART_OPTIONS.items()
+            if video and len(parents) > 1 and len(options) > 1
+        }
+
+    def focused_field(self, focused: Widget | None) -> Field | None:
+        if focused is None:
+            return None
+        if isinstance(focused, Button) and focused.name in self._rows:
+            return self._rows[focused.name].field
+        return next(
+            (
+                node.field
+                for node in focused.ancestors_with_self
+                if isinstance(node, FieldRow)
+            ),
+            None,
+        )
+
+    @property
+    def details_only(self) -> bool:
+        return self.command == "video" and not any(
+            self._rows[name].display for name in OUTPUTS
+        )
 
     def compose(self) -> ComposeResult:
-        labels = {field.action.dest: field.label for field in self.fields}
-        previous: tuple[str, ...] = ()
-        for field in self.fields:
-            if len(field.parents) > 1 and field.parents != previous:
-                names = any_of([labels[part] for part in field.parents])
-                yield Static(f"with {names}", classes="caption")
-            previous = field.parents
-            yield FieldRow(field)
-        yield Button("Run", classes="run", compact=True)
+        if self.command == "search":
+            yield self._rows["queries"]
+            yield self._rows["channels"]
+            yield Static("Results", classes="section")
+            for name in ("limit", "sort", "semantic"):
+                yield self._rows[name]
+            with Collapsible(title="Views, duration and upload date"):
+                for name in (
+                    "min_views",
+                    "max_views",
+                    "min_duration",
+                    "max_duration",
+                    "uploaded_after",
+                    "uploaded_before",
+                    "uploaded_within_days",
+                ):
+                    yield self._rows[name]
+            with Collapsible(title="Match titles and channels"):
+                for name in (
+                    "include_title",
+                    "exclude_title",
+                    "include_channel",
+                    "exclude_channel",
+                ):
+                    yield self._rows[name]
+        elif self.command == "video":
+            for name, row in self._rows.items():
+                if name in self._shared:
+                    yield self._shared[name]
+                yield row
+            yield Static("Add outputs", id="add-heading", classes="section")
+            with ItemGrid(id="add-outputs", min_column_width=15, stretch_height=False):
+                for name in OUTPUTS:
+                    yield Button(
+                        f"+ {self._rows[name].field.label}",
+                        id=f"add-{name}",
+                        name=name,
+                        classes="add",
+                        compact=True,
+                    )
+        elif self.command == "channel":
+            yield self._rows["channel_ref"]
+            yield Static("Recent uploads", classes="section")
+            yield self._rows["last"]
+            yield self._rows["days"]
+            yield Static(
+                "Set a day range to get every upload in that period instead of a fixed count.",
+                classes="note",
+            )
+        elif self.command == "doctor":
+            yield Static("System check", classes="section")
+            yield Static(
+                "Check saved keys, model settings, and installed tools. This check stays offline.",
+                classes="note",
+            )
+        elif self.command == "stt-check":
+            yield Static("Speech to text", classes="section")
+            yield Static(
+                "Check the configured provider and test any installed local model. Local models may download on first use.",
+                classes="note",
+            )
+            yield from self._rows.values()
+            yield Static(
+                "The cloud test sends two seconds of generated audio to the provider.",
+                classes="note",
+            )
 
     def on_mount(self) -> None:
         self._sync()
 
     def arguments(self) -> list[str]:
-        return [
-            argument
-            for row in self.query(FieldRow)
-            if not row.disabled
-            for argument in row.arguments()
-        ]
+        return [argument for row in self._rows.values() for argument in row.arguments()]
 
-    def fill_positional(self, value: str) -> None:
-        """Puts value in the first positional field and focuses the row after it."""
-        rows = list(self.query(FieldRow))
-        index = next(i for i, row in enumerate(rows) if row.field.flag is None)
-        rows[index].fill(value)
-        next_row = next((row for row in rows[index + 1 :] if not row.disabled), None)
-        target = next_row.checkbox if next_row else None
-        (target or self.query_one(".run")).focus()
+    def problem(self, arguments: list[str]) -> str | None:
+        """Preview and Run apply the same parser and request checks before starting a child."""
+        try:
+            args = self._parser.parse_args(arguments)
+            if self.command == "video":
+                check_video_options(args)
+            elif self.command == "search":
+                resolve_request(search_request(args))
+        except (argparse.ArgumentError, ValueError) as error:
+            return str(error)
+        return None
+
+    def help_text(self) -> str:
+        return self._parser.format_help()
+
+    def fill_video(self, url: str) -> None:
+        entry = self._rows["video_refs"].entry
+        assert isinstance(entry, Input)
+        entry.value = url
+        entry.focus()
+
+    @on(Button.Pressed, ".add")
+    @on(Button.Pressed, ".remove")
+    def _toggle_output(self, event: Button.Pressed) -> None:
+        event.stop()
+        name = event.button.name
+        assert name is not None
+        row = self._rows[name]
+        row.display = not row.display
+        add = self.query_one(f"#add-{name}", Button)
+        add.display = not row.display
+        self._sync()
+        if not row.display:
+            add.focus()
+            return
+        if row.entry is not None:
+            row.entry.focus()
+            return
+        child = next(
+            (
+                item
+                for item in self._rows.values()
+                if name in item.field.parents and item.display
+            ),
+            None,
+        )
+        target = (child.checkbox or child.entry) if child else None
+        (target or row.query_one(Button)).focus()
 
     @on(Checkbox.Changed)
     @on(Input.Changed)
@@ -267,48 +432,52 @@ class CommandForm(VerticalScroll, inherit_bindings=False):
         event.stop()
         self._sync()
 
-    def on_descendant_focus(self, event: events.DescendantFocus) -> None:
-        row = next(
-            (
-                node
-                for node in event.widget.ancestors_with_self
-                if isinstance(node, FieldRow)
-            ),
-            None,
-        )
-        self.post_message(self.Focused(None if row is None else row.field))
-
     def _sync(self) -> None:
-        rows = list(self.query(FieldRow))
-        on = {row.field.action.dest: row.value() for row in rows if row.is_on}
-        for row in rows:
-            field = row.field
-            row.disabled = bool(field.parents) and not any(
-                part in on and (not field.values or on[part] in field.values)
-                for part in field.parents
-            )
-            row.sync()
+        if self.command == "video":
+            self._sync_outputs()
         self.post_message(self.Changed())
 
+    def _sync_outputs(self) -> None:
+        selected = {
+            name: self._rows[name].value()
+            for name in OUTPUTS
+            if self._rows[name].display
+        }
+        for row in self._rows.values():
+            field = row.field
+            if field.parents:
+                row.display = field.matches_output(selected)
+            if row.checkbox is not None and row.entry is not None:
+                row.entry.disabled = not row.checkbox.value
+        for name, heading in self._shared.items():
+            active = [
+                self._rows[part].field.label
+                for part in self._rows[name].field.parents
+                if part in selected
+            ]
+            heading.display = len(active) > 1
+            if heading.display:
+                heading.update(" + ".join(active))
+        self.query_one("#add-heading").display = not selected
+        self.query_one("#add-outputs").display = len(selected) < len(OUTPUTS)
 
-def _label(action: argparse.Action) -> str:
-    """`--no-timestamp-annotation` → `No timestamp annotation`, `--stt` → `STT`, and a positional by its metavar."""
-    strings = action.option_strings
-    name = strings[-1] if strings else str(action.metavar or action.dest)
-    words = name.lstrip("-").replace("_", "-").split("-")
-    words = [word.upper() if word in ACRONYMS else word for word in words]
-    return " ".join([words[0][:1].upper() + words[0][1:], *words[1:]])
 
-
-def _value_widget(field: Field) -> Input | Choice:
+def _value_widget(field: Field) -> Input | Choice | None:
     action = field.action
+    if action.dest in SWITCH_CHOICES:
+        off, on = SWITCH_CHOICES[action.dest]
+        return Choice(
+            [(off, "off"), (on, "on")], value="off", allow_blank=False, compact=True
+        )
+    if field.kind == "switch":
+        return None
     if action.choices is not None:
         options = [(str(choice), str(choice)) for choice in action.choices]
         if field.kind == "switch_value":
             return Choice(
                 options, value=str(action.const), allow_blank=False, compact=True
             )
-        return Choice(options, prompt=_default(field), compact=True)
+        return Choice(options, prompt=_placeholder(field), compact=True)
     return Input(
         placeholder=_placeholder(field),
         type="integer"
@@ -322,6 +491,8 @@ def _value_widget(field: Field) -> Input | Choice:
 
 def _placeholder(field: Field) -> str:
     action = field.action
+    if field.name in PLACEHOLDERS:
+        return PLACEHOLDERS[field.name]
     metavar = str(action.metavar or action.dest).lower()
     match field.kind:
         case "list":
@@ -331,9 +502,5 @@ def _placeholder(field: Field) -> str:
         case _:
             if field.flag is None:
                 return field.help()
-            return _default(field)
-
-
-def _default(field: Field) -> str:
-    match = HELP_DEFAULT.search(field.help())
-    return match.group(1) if match else "default"
+            match = HELP_DEFAULT.search(field.help())
+            return match.group(1) if match else "default"

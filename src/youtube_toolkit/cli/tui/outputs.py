@@ -7,7 +7,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, ClassVar, override
 
-from textual import on, work
+from textual import events, on, work
 from textual.app import ComposeResult
 from textual.binding import Binding, BindingType
 from textual.containers import Horizontal, Vertical, VerticalScroll
@@ -131,6 +131,9 @@ class OutputView(Horizontal):
             yield Button("", id="link", compact=True)
             yield Static(id="facts", markup=False)
             with Horizontal(id="actions"):
+                yield Button(
+                    "Use video", id="use-video", variant="primary", compact=True
+                )
                 yield Button("Copy", id="copy", compact=True)
                 yield Button("Copy JSON", id="copy-json", compact=True)
                 yield Button("Open", id="open", compact=True)
@@ -141,6 +144,9 @@ class OutputView(Horizontal):
         outputs.highlighted = 0
         outputs.focus()
 
+    def on_resize(self, event: events.Resize) -> None:
+        self.set_class(event.size.width < 78, "narrow")
+
     @override
     def check_action(self, action: str, parameters: tuple[object, ...]) -> bool | None:
         return action != "copy_json" or isinstance(self.current, JsonEntry)
@@ -148,6 +154,7 @@ class OutputView(Horizontal):
     @on(OptionList.OptionHighlighted, "#outputs")
     def _highlighted(self, event: OptionList.OptionHighlighted) -> None:
         self.current = self.entries[event.option_index]
+        self.query_one("#use-video").display = isinstance(self.current, VideoEntry)
         copy = self.query_one("#copy", Button)
         copy.label = f"Copy {self.current.copies}"
         # A changed label alone keeps the button as wide as the old one.
@@ -156,6 +163,7 @@ class OutputView(Horizontal):
         self.refresh_bindings()
         self._preview()
 
+    @on(Button.Pressed, "#use-video")
     @on(OptionList.OptionSelected, "#outputs")
     def _selected(self) -> None:
         match self.current:
@@ -376,12 +384,13 @@ def _video_entry(video_id: str, title: str | None, facts: dict[str, Any]) -> Vid
     """yt-dlp listings may lack any of the facts."""
     duration, views = facts.get("duration"), facts.get("view_count")
     parts = [
-        title or video_id,
         facts.get("channel_handle") or facts.get("channel"),
         None if duration is None else clock(duration),
         None if views is None else f"{_count(views)} views",
     ]
-    return VideoEntry("  ·  ".join(part for part in parts if part), video_url(video_id))
+    details = "  ·  ".join(part for part in parts if part)
+    label = title or video_id
+    return VideoEntry(f"{label}\n{details}" if details else label, video_url(video_id))
 
 
 def _count(number: int) -> str:

@@ -1,6 +1,7 @@
 """CLI command tests."""
 
 import argparse
+import asyncio
 from dataclasses import replace
 import json
 import os
@@ -14,12 +15,14 @@ import httpx2
 import numpy as np
 from PIL import Image
 import pytest
+from textual.widgets import Input, Select, TabbedContent
 
 from youtube_toolkit import config, decisions, summary
 from youtube_toolkit.artifacts import Cached
 from youtube_toolkit.cli import commands, health, setup
 from youtube_toolkit.cli.__main__ import main
 from youtube_toolkit.cli.parser import build_parser
+from youtube_toolkit.cli.tui.app import ToolkitApp
 from youtube_toolkit.download import frames as frame_downloads, media
 from youtube_toolkit.schemas import (
     TranscriptDocument,
@@ -2018,6 +2021,43 @@ def test_vision_requires_dependencies_before_fetch(monkeypatch, capsys) -> None:
     monkeypatch.setattr(commands, "require_vision", reject)
     assert main(["video", "JpSHyEIZ_bo", "--vision"]) == 1
     assert "Vision dependencies missing" in capsys.readouterr().err
+
+
+def test_setup_editor_saves_only_the_visible_provider_and_section() -> None:
+    initial = {
+        "STT_PROVIDER": "xai",
+        "XAI_API_KEY": "saved-key",
+        "LLM_API_KEY": "keep-key",
+    }
+    config.save_config(initial)
+
+    async def edit() -> None:
+        app = ToolkitApp()
+        async with app.run_test(size=(80, 24)) as pilot:
+            app.query_one(TabbedContent).active = "setup"
+            await pilot.pause()
+            assert "saved-key" not in app.export_screenshot()
+            await pilot.click("#llm")
+            app.query_one("#LLM_API_KEY", Input).value = "unsaved-key"
+            await pilot.click("#stt")
+            app.query_one("#STT_PROVIDER", Select).value = "elevenlabs"
+            await pilot.pause()
+            await pilot.click("#save")
+            assert config.read_config() == initial
+            await pilot.click("#ELEVENLABS_API_KEY")
+            await pilot.press(*"new-key")
+            assert "new-key" not in app.export_screenshot()
+            await pilot.press("ctrl+s")
+            assert config.read_config() == {
+                **initial,
+                "STT_PROVIDER": "elevenlabs",
+                "ELEVENLABS_API_KEY": "new-key",
+            }
+            await pilot.click("#llm")
+            await pilot.click("#discard")
+            assert app.query_one("#LLM_API_KEY", Input).value == ""
+
+    asyncio.run(edit())
 
 
 def test_setup_saves_keys_without_echoing_or_exporting_them(

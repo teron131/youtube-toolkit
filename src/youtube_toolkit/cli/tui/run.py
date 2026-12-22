@@ -16,15 +16,22 @@ import sys
 import time
 from typing import ClassVar, override
 
+from rich.text import Text
 from textual import on, work
 from textual.app import ComposeResult
 from textual.binding import Binding, BindingType
+from textual.containers import Horizontal
 from textual.screen import Screen
-from textual.widgets import Footer, RichLog, Static
+from textual.widgets import Button, Footer, RichLog, Static
 
 from . import outputs
 
 YOUTUBE = [sys.executable, "-m", "youtube_toolkit.cli"]
+
+
+def command_line(command: str, arguments: list[str]) -> str:
+    """The copyable shell equivalent of the child process, including quoting for each argument."""
+    return shlex.join(["youtube", command, *arguments])
 
 
 class RunScreen(Screen[str | None]):
@@ -42,36 +49,46 @@ class RunScreen(Screen[str | None]):
         self.process: asyncio.subprocess.Process | None = None
         self.started = time.monotonic()
         self.cancelled = False
-        self.last_line = ""
-        self.outcome: str | None = None
+        self.finished = False
 
     def compose(self) -> ComposeResult:
+        with Horizontal(id="status-bar"):
+            yield Static(id="status", markup=False)
+            yield Button("Cancel", id="back", compact=True)
+        yield RichLog(id="log", wrap=True, auto_scroll=True)
         yield Static(
-            shlex.join(["youtube", self.command, *self.arguments]),
-            id="heading",
+            "$ " + command_line(self.command, self.arguments),
+            id="command",
+            classes="command-line",
             markup=False,
         )
-        yield RichLog(id="log", wrap=True, auto_scroll=True)
-        yield Static(id="status", markup=False)
         yield Footer()
 
     def on_mount(self) -> None:
-        self.set_interval(1, self._show_status)
-        self._show_status()
+        self.timer = self.set_interval(1, self._show_elapsed)
+        self._show_elapsed()
         self.run_command()
 
     @override
     def check_action(self, action: str, parameters: tuple[object, ...]) -> bool | None:
-        running = self.outcome is None
         if action == "cancel":
-            return running
+            return not self.finished
         if action == "back":
-            return not running
+            return self.finished
         return True
 
+    @on(Button.Pressed, "#back")
+    def _back(self) -> None:
+        if self.finished:
+            self.action_back()
+        else:
+            self.action_cancel()
+
     def action_cancel(self) -> None:
-        if self.process is not None and self.process.returncode is None:
-            self.cancelled = True
+        if self.process is not None and self.process.returncode is not None:
+            return
+        self.cancelled = True
+        if self.process is not None:
             _stop(self.process)
 
     def action_back(self) -> None:
@@ -83,40 +100,62 @@ class RunScreen(Screen[str | None]):
 
     @work(exclusive=True)
     async def run_command(self) -> None:
-        log = self.query_one(RichLog)
         process = await _spawn([*YOUTUBE, self.command, *self.arguments])
         self.process = process
+        if self.cancelled:
+            _stop(process)
         assert process.stdout is not None
         assert process.stderr is not None
-        stdout = asyncio.create_task(process.stdout.read())
         try:
-            async for line in process.stderr:
-                self.last_line = line.decode(errors="replace").rstrip()
-                log.write(self.last_line)
-            output = (await stdout).decode(errors="replace")
+            # Drain stdout while rendering stderr so a large result cannot block the child.
+            async with asyncio.TaskGroup() as streams:
+                stdout = streams.create_task(process.stdout.read())
+                await self._show_progress(process.stderr)
             code = await process.wait()
         finally:
             if process.returncode is None:
                 _stop(process)
+
+        self._finish(code)
+        # A batch may have useful results even when the command failed.
+        if output := stdout.result():
+            await self._show_output(output.decode(errors="replace"))
+
+    async def _show_progress(self, stream: asyncio.StreamReader) -> None:
+        log = self.query_one(RichLog)
+        async for line in stream:
+            message = line.decode(errors="replace").rstrip()
+            if message.startswith("error: "):
+                log.write(Text(message, style=self.app.theme_variables["error"]))
+            elif message.startswith("youtube: "):
+                log.write(
+                    Text.assemble(("→  ", "bold"), message.removeprefix("youtube: "))
+                )
+            else:
+                log.write(message)
+
+    def _show_elapsed(self) -> None:
         elapsed = outputs.clock(time.monotonic() - self.started)
-        if code == 0:
-            self.outcome = f"done in {elapsed}"
-        elif self.cancelled:
-            self.outcome = f"cancelled after {elapsed}"
+        self.query_one("#status", Static).update(f"Running  ·  {elapsed}")
+
+    def _finish(self, code: int) -> None:
+        self.timer.stop()
+        self.finished = True
+        elapsed = outputs.clock(time.monotonic() - self.started)
+        status = self.query_one("#status", Static)
+        if self.cancelled:
+            status.update(f"Cancelled  ·  {elapsed}")
+        elif code == 0:
+            status.add_class("success")
+            status.update(f"✓  Complete  ·  {elapsed}")
         else:
-            self.outcome = f"failed after {elapsed}: {self.last_line}"
-        # A command of several videos prints its whole list even when some of them failed.
-        if output:
-            await self._show_output(output)
-        self._show_status()
+            status.add_class("failure")
+            status.update(f"Failed  ·  {elapsed}  ·  Back to edit your request")
+        self.query_one("#back", Button).label = "Back"
         self.refresh_bindings()
 
-    def _show_status(self) -> None:
-        elapsed = outputs.clock(time.monotonic() - self.started)
-        self.query_one("#status", Static).update(self.outcome or f"running {elapsed}")
-
     async def _show_output(self, output: str) -> None:
-        """Output that lists results goes to the output view, with only its warnings left in the log; any other output, such as doctor's report, goes into the log."""
+        """Keep progress and warnings above the results. Plain reports stay in the log."""
         log = self.query_one(RichLog)
         try:
             payload = json.loads(output)
@@ -124,12 +163,22 @@ class RunScreen(Screen[str | None]):
             payload = None
         listed = [] if payload is None else outputs.entries(self.command, payload)
         if not listed:
-            log.write(output.rstrip())
+            if self.command == "search" and payload == []:
+                log.write("No videos matched. Go back to adjust the query or filters.")
+            elif (
+                self.command == "channel"
+                and isinstance(payload, dict)
+                and payload.get("entries") == []
+            ):
+                log.write("No uploads in this range. Go back to change the range.")
+            else:
+                log.write(output.rstrip())
             return
         for warning in outputs.warnings(payload):
             log.write(f"warning: {warning}")
         self.add_class("-done")
-        await self.mount(outputs.OutputView(listed), before=self.query_one(Footer))
+        log.display = bool(log.lines)
+        await self.mount(outputs.OutputView(listed), before=self.query_one("#command"))
 
 
 async def _spawn(arguments: list[str]) -> asyncio.subprocess.Process:

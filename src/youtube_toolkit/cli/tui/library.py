@@ -8,9 +8,10 @@ from typing import ClassVar
 from textual import on
 from textual.app import ComposeResult
 from textual.binding import Binding, BindingType
+from textual.containers import Vertical
 from textual.content import Content
 from textual.screen import Screen
-from textual.widgets import Footer, OptionList, Static
+from textual.widgets import Footer, Input, OptionList, Static
 from textual.widgets.option_list import Option
 
 from ...artifacts import read_json
@@ -31,6 +32,53 @@ from .outputs import (
 )
 
 
+class Library(Vertical):
+    def __init__(self) -> None:
+        super().__init__(id="library-list")
+        self.saved: list[SavedVideo] = []
+
+    def compose(self) -> ComposeResult:
+        yield Input(
+            placeholder="Filter saved videos by title", id="filter", compact=True
+        )
+        yield Static(id="library-count")
+        yield LibraryList()
+
+    def load(self) -> None:
+        """Include videos saved since the last visit without refetching from YouTube."""
+        self.saved = saved_videos()
+        self._filter()
+
+    @on(Input.Changed)
+    def _filter(self) -> None:
+        query = self.query_one(Input).value.strip().casefold()
+        matches = [
+            VideoOption(video)
+            for video in self.saved
+            if query in video.title.casefold()
+        ]
+        count = f"{len(matches)} of {len(self.saved)}" if query else str(len(matches))
+        self.query_one("#library-count", Static).update(
+            f"{count} saved  ·  Newest first"
+        )
+        listing = self.query_one(LibraryList)
+        if not matches:
+            empty = (
+                "No matching titles."
+                if query
+                else "No saved videos in this folder yet."
+            )
+            listing.set_options([Option(empty, disabled=True)])
+            return
+        # None draws a divider between adjacent videos.
+        listing.set_options([option for row in matches for option in (None, row)][1:])
+        listing.highlighted = 0
+
+    @on(Input.Submitted)
+    def _focus_list(self) -> None:
+        self.query_one(LibraryList).focus()
+
+
 class LibraryList(OptionList):
     BINDINGS: ClassVar[list[BindingType]] = [
         Binding("enter", "select", "Open"),
@@ -38,20 +86,16 @@ class LibraryList(OptionList):
         Binding("right", "screen.switch_command(1)", "Command", key_display="←→"),
     ]
 
-    def __init__(self) -> None:
-        super().__init__()
-        self.videos: list[SavedVideo] = []
 
-    def load(self) -> None:
-        """Reads the folders again, so videos saved since the last time appear."""
-        self.videos = saved_videos()
-        rows = [Option(_row(video)) for video in self.videos]
-        rows = rows or [Option("No videos saved in this folder.", disabled=True)]
-        self.clear_options()
-        # A None option draws a line between its neighbours.
-        self.add_options([option for row in rows for option in (None, row)][1:])
-        if self.videos:
-            self.highlighted = 0
+class VideoOption(Option):
+    """Keep the video on its row so a pending selection is independent of later filtering."""
+
+    def __init__(self, video: SavedVideo) -> None:
+        self.video = video
+        facts = f"{video.saved_at.date().isoformat()}  {' · '.join(video.parts)}"
+        super().__init__(
+            Content.assemble((video.title, "bold"), "\n", (facts, "$secondary"))
+        )
 
 
 class LibraryScreen(Screen[str | None]):
@@ -160,8 +204,3 @@ def _file_entry(part: str, what: str, path: Path, facts: list[str]) -> FileEntry
 
 def _saved(path: Path) -> str:
     return f"saved {saved_at(path).date().isoformat()}"
-
-
-def _row(video: SavedVideo) -> Content:
-    facts = f"{video.saved_at.date().isoformat()}  {' · '.join(video.parts)}"
-    return Content.assemble((video.title, "bold"), "\n", (facts, "dim"))
