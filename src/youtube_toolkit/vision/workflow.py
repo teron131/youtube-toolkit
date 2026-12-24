@@ -1,14 +1,12 @@
 """Select or reuse frames, then render the requested collage layout.
 
-A set of picks lives in the video folder under `vision/HASH/`, where the hash identifies its picking options.
-`picks.json` describes the frames in `frames/`. Each layout saves its pages in `collages/ROWSxCOLUMNS_RESOLUTION/`, with `_plain` for pages without times.
-`work/` holds the downloaded media when it is kept.
+One JSON file describes each set of picks, and its frames and collage pages open with the same name, which adds only the options that differ from the defaults, such as `screenshots_max30` or `screenshots_3x3_360p_plain_page01`.
+A page without times is `plain`.
 """
 
 from __future__ import annotations
 
 from dataclasses import asdict, dataclass, replace
-from datetime import UTC, datetime
 from importlib.metadata import version
 import math
 from pathlib import Path
@@ -16,7 +14,7 @@ import re
 import shutil
 from typing import Any
 
-from ..artifacts import key_hash, read_json, save_json, temporary_directory
+from ..artifacts import save_data, saved_data, temporary_directory
 from ..config import (
     API_EMBEDDING_CUTOFFS,
     DEFAULT_VISION_COLUMNS,
@@ -47,7 +45,7 @@ from ..ffmpeg_utils import decode_frame
 from ..identity import VideoRef, require_matching_video_id, require_video_id
 from ..schemas import TranscriptDocument, VideoChapter, VideoMetadata, VideoRange
 from ..transcript import fetch_transcript
-from ..video_files import VideoFiles, collage_directory
+from ..video_files import ScreenshotFiles, VideoFiles, range_labels
 from ..youtube import (
     YTDLP_DOWNLOAD_TIMEOUT_SECONDS,
     YtDlpClient,
@@ -63,10 +61,13 @@ from .candidates import (
     select_slot_frames,
     store_frame,
 )
-from .collages import page_paths, render_collages
+from .collages import page_count, render_collages
 from .reranking import rerank_frames
 from .text import TextTarget, prepare_targets
 
+DEFAULT_LAYOUT = (
+    f"{DEFAULT_VISION_ROWS}x{DEFAULT_VISION_COLUMNS}_{DEFAULT_VISION_RESOLUTION}"
+)
 MAX_VIDEO_DURATION_SECONDS = 2 * 60 * 60
 MAX_VIDEO_BYTES = 500 * 1024 * 1024
 # Match whole sponsorship or advertising terms in chapter titles. `Our ad break` → `ad break`.
@@ -114,10 +115,9 @@ def sample_vision(
     `max_frames` caps picks, not candidates. `min_similarity` overrides the embedding model's cutoff.
     The default minimum gap is DEFAULT_VISION_MIN_GAP_SECONDS, except none with the decision model, whose items already keep one frame of each thing shown, so a gap there would only drop ideas shown seconds apart.
 
-    Picking options, range, model and toolkit version identify saved picks. The supplied transcript is outside that key.
-    A matching set of sufficient resolution can be laid out again without downloading or ranking.
-    `fresh` and `keep_work_files` both force new picks and replace every previous layout for the same key.
-    The result names `picks.json` and the pages, with the frame count, route, warnings and reuse status.
+    Picking options and range name a set of picks, and a matching set of sufficient resolution can be laid out again without downloading or ranking. The supplied transcript plays no part in the match.
+    New picks replace the set of that name with every layout of it, once they are ready. They are made when `fresh` or `keep_work_files` asks, or when the ranking model, toolkit version or a higher resolution calls for them.
+    The result names the picks' JSON and the pages, with the frame count, route, warnings and reuse status.
     """
     if not 1 <= max_frames <= MAX_VISION_FRAMES:
         raise ValueError(f"max_frames must be between 1 and {MAX_VISION_FRAMES}")
@@ -141,8 +141,11 @@ def sample_vision(
     require_matching_video_id(metadata, video_id)
     ranker = vision_ranker(local_models_only=local_models_only)
     decision = ranker if isinstance(ranker, DecisionConfig) else None
+    default_gap = 0.0 if decision else DEFAULT_VISION_MIN_GAP_SECONDS
     if min_gap_seconds is None:
-        min_gap_seconds = 0.0 if decision else DEFAULT_VISION_MIN_GAP_SECONDS
+        min_gap_seconds = default_gap
+    video = VideoMetadata.from_yt_dlp(metadata)
+    span = VideoRange.resolve(video, start, end)
     pick_options = {
         "max_frames": max_frames,
         "min_similarity": min_similarity,
@@ -153,21 +156,37 @@ def sample_vision(
         "ranking_model": ranker.model if ranker else None,
         "toolkit_version": version("youtube-toolkit"),
     }
-    files = VideoFiles.for_video(video_id, metadata.get("title"))
-    picks_path = files.picks_path(key_hash(pick_options))
-    destination = picks_path.parent
-    layout = (
-        collage_directory(picks_path)
-        / f"{rows}x{columns}_{resolution}{'' if timestamp_annotation else '_plain'}"
+    files = VideoFiles.for_video(video_id, video.title)
+    screenshots = ScreenshotFiles(
+        files.source(
+            "screenshots",
+            *range_labels(span),
+            *_changed_options(
+                max_frames=max_frames,
+                min_gap_seconds=None
+                if min_gap_seconds == default_gap
+                else min_gap_seconds,
+                min_similarity=min_similarity,
+                local_models_only=local_models_only,
+            ),
+        )
     )
-    saved = None if fresh or keep_work_files else _saved_picks(picks_path, height)
-    if saved is not None:
+    layout = f"{rows}x{columns}_{resolution}{'' if timestamp_annotation else '_plain'}"
+
+    def collage_pages(frame_count: int) -> list[Path]:
+        return screenshots.layout_pages(
+            page_count(frame_count, rows=rows, columns=columns),
+            None if layout == DEFAULT_LAYOUT else layout,
+        )
+
+    saved = None
+    if not fresh and not keep_work_files:
+        saved = saved_data(screenshots.picks, pick_options)
+    if saved is not None and saved["frame_height"] >= height:
         try:
             # Picking afresh replaces every layout, so pages already drawn for this one show these picks.
-            collage_paths = page_paths(
-                layout, len(saved["frames"]), rows=rows, columns=columns
-            )
-            if not all(path.is_file() for path in collage_paths):
+            pages = collage_pages(len(saved["frames"]))
+            if not all(page.is_file() for page in pages):
                 frames = [
                     StoredFrame(
                         frame["timestamp_seconds"],
@@ -176,24 +195,20 @@ def sample_vision(
                     )
                     for frame in saved["frames"]
                 ]
-                collage_paths = render_collages(
+                render_collages(
                     frames,
-                    layout,
+                    pages,
                     rows=rows,
                     columns=columns,
                     frame_size=(width, height),
                     timestamp_annotation=timestamp_annotation,
                 )
         except OSError as error:
-            raise RuntimeError(
-                f"Vision artifact filesystem error under {destination}: {error}"
-            ) from error
-        return _output(picks_path, saved, collage_paths, reused=True)
+            raise _filesystem_error(files, error) from error
+        return _output(screenshots.picks, saved, pages, reused=True)
     ffmpeg_path = shutil.which("ffmpeg")
     if ffmpeg_path is None:
         raise RuntimeError("ffmpeg is required for video vision extraction")
-    video = VideoMetadata.from_yt_dlp(metadata)
-    span = VideoRange.resolve(video, start, end)
     if span.duration > MAX_VIDEO_DURATION_SECONDS:
         raise ValueError(
             f"Vision covers at most {MAX_VIDEO_DURATION_SECONDS // 3600} hours of video; narrow it with --start and --end"
@@ -248,12 +263,12 @@ def sample_vision(
     decision_requests = None
     embedding_usage = None
     try:
-        # picks.json goes in last, so a run cut short leaves a folder that the next run replaces.
-        shutil.rmtree(destination, ignore_errors=True)
-        destination.mkdir(parents=True)
         with temporary_directory("vision-") as scratch:
-            work_dir = destination / "work" if keep_work_files else scratch
-            work_dir.mkdir(exist_ok=True)
+            work_dir = scratch
+            if keep_work_files:
+                work_dir = files.work
+                shutil.rmtree(work_dir, ignore_errors=True)
+                work_dir.mkdir(parents=True)
             if video_path is None:
                 video_path = work_dir / f"{video_id}.mp4"
                 client.download_silent_video(
@@ -270,7 +285,7 @@ def sample_vision(
                 start=span.start,
                 duration=span.duration,
                 frame_size=(CANDIDATE_WIDTH, CANDIDATE_HEIGHT),
-                directory=work_dir / "candidates",
+                directory=work_dir,
                 excluded_intervals=excluded_intervals,
                 distinct=True,
             )
@@ -317,12 +332,17 @@ def sample_vision(
                         height=height,
                     )
                     picks[index] = replace(frame, image=image), relevance
-            frames_directory = destination / "frames"
-            frames_directory.mkdir()
-            stored = [store_frame(frames_directory, frame) for frame, _ in picks]
-            collage_paths = render_collages(
+            # The picks' JSON goes first and comes back last, so a run cut short leaves nothing that a later run would reuse.
+            screenshots.remove()
+            files.frames.mkdir(parents=True, exist_ok=True)
+            stored = [
+                store_frame(screenshots.frame(frame.timestamp_seconds), frame)
+                for frame, _ in picks
+            ]
+            pages = collage_pages(len(picks))
+            render_collages(
                 [frame for frame, _ in picks],
-                layout,
+                pages,
                 rows=rows,
                 columns=columns,
                 frame_size=(width, height),
@@ -365,32 +385,42 @@ def sample_vision(
                 for (frame, relevance), stored_frame in zip(picks, stored, strict=True)
             ],
         }
-        save_json(
-            picks_path,
-            {
-                "key": pick_options,
-                "saved_at": datetime.now(UTC).isoformat(),
-                "data": result,
-            },
-        )
+        save_data(screenshots.picks, pick_options, result)
     except OSError as error:
-        raise RuntimeError(
-            f"Vision artifact filesystem error under {destination}: {error}"
-        ) from error
-    return _output(picks_path, result, collage_paths, reused=False)
+        raise _filesystem_error(files, error) from error
+    return _output(screenshots.picks, result, pages, reused=False)
 
 
-def _saved_picks(path: Path, height: int) -> dict[str, Any] | None:
-    if not path.is_file():
-        return None
-    saved = read_json(path)["data"]
-    return saved if saved["frame_height"] >= height else None
+def _changed_options(
+    *,
+    max_frames: int,
+    min_gap_seconds: float | None,
+    min_similarity: float | None,
+    local_models_only: bool,
+) -> list[str]:
+    """What a set's name says about how it was picked, leaving out every default."""
+    labels = []
+    if max_frames != DEFAULT_VISION_MAX_FRAMES:
+        labels.append(f"max{max_frames}")
+    if min_gap_seconds is not None:
+        labels.append(f"gap{min_gap_seconds:g}s")
+    if min_similarity is not None:
+        labels.append(f"similarity{min_similarity:g}")
+    if local_models_only:
+        labels.append("local")
+    return labels
+
+
+def _filesystem_error(files: VideoFiles, error: OSError) -> RuntimeError:
+    return RuntimeError(
+        f"Vision artifact filesystem error under {files.folder}: {error}"
+    )
 
 
 def _output(
     picks_path: Path,
     result: dict[str, Any],
-    collage_paths: list[Path],
+    pages: list[Path],
     *,
     reused: bool,
 ) -> dict[str, Any]:
@@ -401,7 +431,7 @@ def _output(
     ]
     return {
         "path": str(picks_path),
-        "collages": [str(path) for path in collage_paths],
+        "collages": [str(page) for page in pages],
         "frames": result["frame_count"],
         "selection_mode": result["selection_mode"],
         "warnings": warnings,

@@ -122,10 +122,13 @@ class ToolkitApp(App[None]):
     OutputView.narrow #outputs { width: 100%; max-width: 100%; height: 25%; padding: 0 1; }
     OutputView.narrow #preview { width: 100%; height: 1fr; border-left: none; border-top: hkey $panel; padding: 0 1; }
     #preview { width: 3fr; padding: 1 2 0 2; border-left: vkey $panel; }
-    #link { width: 100%; height: 1; text-wrap: nowrap; text-overflow: ellipsis; background: transparent; color: $secondary; text-style: underline; text-align: left; content-align: left middle; }
+    #location { height: 1; }
+    #open-folder { min-width: 0; margin-right: 1; }
+    #link { width: 1fr; height: 1; text-wrap: nowrap; text-overflow: ellipsis; background: transparent; color: $secondary; text-style: underline; text-align: left; content-align: left middle; }
     #facts { color: $text-muted; }
+    #save-actions { height: 1; margin: 1 0 0 0; }
     #actions { height: 1; margin: 0 0 1 0; }
-    #actions Button { min-width: 0; margin-right: 1; }
+    #save-actions Button, #actions Button { min-width: 0; margin-right: 1; }
     .page { height: auto; padding: 0 2; }
     CommentList, LibraryList, CommentList:focus, LibraryList:focus { height: 1fr; border: none; background: transparent; }
     CommentList { padding: 0 2; }

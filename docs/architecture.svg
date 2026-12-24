@@ -1,13 +1,13 @@
 <!--
 Evidence (re-verify on update):
   Commands and flags: cli/parser.py and cli/options.py (video, search, channel, decide, setup, doctor, stt-check; video's part flags and their options)
-  One fetch shared by the parts: cli/commands.py _video shares one metadata lookup among parts. Reusable results live under .youtube-toolkit/videos/TITLE_ID (video_files.py VideoFiles). Downloads use the working directory or a supplied path (download/media.py prepare_media)
+  One fetch shared by the parts: cli/commands.py _video shares one metadata lookup among parts. Reusable results live under .youtube-toolkit/videos/TITLE_ID (video_files.py VideoFiles). Downloads go there too, or to a supplied path (download/media.py prepare_media)
   Chapters and sponsor span: schemas.py VideoMetadata.chapters; youtube/captions.py extract_sponsorblock_intervals, removed from caption transcripts and excluded from vision frames (vision/workflow.py _excluded_intervals)
   Comments untimed, no key: youtube/comments.py search_comments
   Transcript: transcript/fetch.py fetch_transcript, captions first, speech-to-text when there are none or when asked (stt/)
   Refine and translate keep each line's timing with timestamps: rewrite/timestamped.py; LLM: llm.py, config.py llm_config
   Summary from sound bites picked out of the transcript: summary.py
-  Download: download/media.py download_media, download/frames.py download_frames, download_frames_at and download_frames_every, schemas.py VideoRange, download/ranges.py range_stem; youtube/client.py download_media, download_silent_video, download_silent_clips (yt-dlp with ffmpeg, a whole video or a start-to-end range); frames are its distinct frames or keyframes (vision/candidates.py collect_candidates) or single frames at given times, and need the vision install (cli/commands.py require_vision); a download at 720p or more feeds vision over the same range (cli/commands.py)
+  Download: download/media.py download_media, download/frames.py download_frames, download_frames_at and download_frames_every, schemas.py VideoRange, video_files.py range_labels; youtube/client.py download_media, download_silent_video, download_silent_clips (yt-dlp with ffmpeg, a whole video or a start-to-end range); frames are its distinct frames or keyframes (vision/candidates.py collect_candidates) or single frames at given times, and need the vision install (cli/commands.py require_vision); a download at 720p or more feeds vision over the same range (cli/commands.py)
   Vision: cli/health.py require_vision (the vision install), ffmpeg in vision/workflow.py; ranking by the decision model, else embeddings, else time slots
   Search: search/workflow.py; semantic mode ranks by transcript embeddings (search/semantic.py text_embedder)
   Channel: youtube/channels.py fetch_channel_videos

@@ -24,7 +24,17 @@ from textual.widgets import (
     Static,
 )
 
+from ...artifacts import ROOT_NAME, read_json, save_text
 from ...identity import video_url
+from ...reading_copies import (
+    TranscriptFormat,
+    TranscriptLayout,
+    transcript_copy_path,
+    transcript_layout,
+    transcript_page,
+)
+from ...schemas import TranscriptDocument
+from ...video_files import VIDEOS, short_name
 from . import desktop
 from .comments import CommentList
 from .pages import CommentsPage, JsonPart, read_page
@@ -62,6 +72,11 @@ class FileEntry:
             return "text"
         return "image file" if self.path.suffix in IMAGE_SUFFIXES else "file"
 
+    @property
+    def opens(self) -> Path | None:
+        """What Open and Quick Look show, None when there is no file to show yet."""
+        return self.path
+
     def copy(self) -> None:
         desktop.copy(self.path)
 
@@ -90,6 +105,63 @@ class JsonEntry(FileEntry):
 
 
 @dataclass(frozen=True, slots=True)
+class PicksEntry(JsonEntry):
+    collages: tuple[Path, ...]
+
+    @property
+    @override
+    def folder(self) -> Path:
+        """Where the collages are; no frames leave no collages."""
+        return self.collages[0].parent if self.collages else self.path.parent
+
+
+@dataclass(frozen=True, slots=True)
+class TranscriptEntry(FileEntry):
+    """Shown straight from the saved JSON at `path`; a Markdown or text file exists only once saved."""
+
+    layout: TranscriptLayout
+
+    @property
+    @override
+    def folder(self) -> Path:
+        """Where the saved file is, or the JSON until there is one."""
+        return (self.opens or self.path).parent
+
+    @property
+    @override
+    def copies(self) -> str:
+        return "text"
+
+    @property
+    @override
+    def opens(self) -> Path | None:
+        """The file saved last. One older than the JSON holds a transcript that has since been fetched again."""
+        if not self.path.is_file():
+            return None
+        fetched = self.path.stat().st_mtime
+        files = [
+            transcript_copy_path(self.path, self.layout, file_format)
+            for file_format in ("md", "txt")
+        ]
+        times = {file: file.stat().st_mtime for file in files if file.is_file()}
+        current = [file for file, saved in times.items() if saved >= fetched]
+        return max(current, key=times.__getitem__, default=None)
+
+    def text(self, file_format: TranscriptFormat) -> str:
+        document = TranscriptDocument.from_dict(read_json(self.path)["data"])
+        return transcript_page(document, self.layout, file_format)
+
+    @override
+    def copy(self) -> None:
+        desktop.copy_text(self.text("md"))
+
+    def save(self, file_format: TranscriptFormat) -> Path:
+        file = transcript_copy_path(self.path, self.layout, file_format)
+        save_text(file, self.text(file_format))
+        return file
+
+
+@dataclass(frozen=True, slots=True)
 class VideoEntry:
     label: str
     url: str
@@ -104,9 +176,11 @@ type Entry = FileEntry | VideoEntry
 
 class OutputView(Horizontal):
     BINDINGS: ClassVar[list[BindingType]] = [
+        Binding("m", "save('md')", "Save Markdown"),
+        Binding("t", "save('txt')", "Save text"),
         Binding("c", "copy", "Copy"),
         Binding("j", "copy_json", "Copy JSON"),
-        Binding("f", "follow_link", "Finder"),
+        Binding("f", "follow_link", "Folder"),
         Binding("o", "open", "Open"),
         Binding("space", "quick_look", "Quick Look"),
     ]
@@ -128,8 +202,17 @@ class OutputView(Horizontal):
             *(entry.label for entry in self.entries), id="outputs", markup=False
         )
         with Vertical(id="preview"):
-            yield Button("", id="link", compact=True)
+            with Horizontal(id="location"):
+                yield Button("Open folder", id="open-folder", compact=True)
+                yield Button("", id="link", compact=True)
             yield Static(id="facts", markup=False)
+            with Horizontal(id="save-actions"):
+                yield Button(
+                    "Save as Markdown", id="save-md", variant="primary", compact=True
+                )
+                yield Button(
+                    "Save as text", id="save-txt", variant="primary", compact=True
+                )
             with Horizontal(id="actions"):
                 yield Button(
                     "Use video", id="use-video", variant="primary", compact=True
@@ -149,19 +232,45 @@ class OutputView(Horizontal):
 
     @override
     def check_action(self, action: str, parameters: tuple[object, ...]) -> bool | None:
-        return action != "copy_json" or isinstance(self.current, JsonEntry)
+        match action:
+            case "copy_json":
+                return isinstance(self.current, JsonEntry)
+            case "save":
+                return isinstance(self.current, TranscriptEntry)
+            case "open" | "quick_look":
+                return self._can_open()
+            case _:
+                return True
 
     @on(OptionList.OptionHighlighted, "#outputs")
     def _highlighted(self, event: OptionList.OptionHighlighted) -> None:
         self.current = self.entries[event.option_index]
         self.query_one("#use-video").display = isinstance(self.current, VideoEntry)
+        self.query_one("#open-folder").display = isinstance(self.current, FileEntry)
         copy = self.query_one("#copy", Button)
         copy.label = f"Copy {self.current.copies}"
         # A changed label alone keeps the button as wide as the old one.
         copy.refresh(layout=True)
         self.query_one("#copy-json").display = isinstance(self.current, JsonEntry)
-        self.refresh_bindings()
+        self.query_one("#save-actions").display = isinstance(
+            self.current, TranscriptEntry
+        )
+        self._show_location()
         self._preview()
+
+    def _can_open(self) -> bool:
+        return isinstance(self.current, VideoEntry) or self.current.opens is not None
+
+    def _show_location(self) -> None:
+        """Saving a transcript gives it a file to open and moves its folder link there."""
+        link = self.query_one("#link", Button)
+        match self.current:
+            case VideoEntry(url=url):
+                link.label = Content(url)
+            case FileEntry(folder=folder):
+                link.label = Content(_folder_label(folder))
+        self.query_one("#open").display = self._can_open()
+        self.refresh_bindings()
 
     @on(Button.Pressed, "#use-video")
     @on(OptionList.OptionSelected, "#outputs")
@@ -174,6 +283,9 @@ class OutputView(Horizontal):
                 if not isinstance(page, CommentList):
                     page = VerticalScroll(page)
                 self.app.push_screen(FileScreen(path, page))
+            case TranscriptEntry(path=path) as entry:
+                viewer = MarkdownViewer(entry.text("md"), open_links=False)
+                self.app.push_screen(FileScreen(path, viewer))
             case FileEntry(path=path) if path.suffix in desktop.TEXT_SUFFIXES:
                 text = path.read_text(encoding="utf-8")
                 viewer = MarkdownViewer(text, open_links=False)
@@ -181,6 +293,7 @@ class OutputView(Horizontal):
             case FileEntry(path=path):
                 desktop.open_path(path)
 
+    @on(Button.Pressed, "#open-folder")
     @on(Button.Pressed, "#link")
     def action_follow_link(self) -> None:
         match self.current:
@@ -194,15 +307,34 @@ class OutputView(Horizontal):
         match self.current:
             case VideoEntry(url=url):
                 self.app.open_url(url)
-            case FileEntry(path=path):
+            case FileEntry(opens=Path() as path):
                 desktop.open_path(path)
 
     def action_quick_look(self) -> None:
         match self.current:
             case VideoEntry(url=url):
                 self.app.open_url(url)
-            case FileEntry(path=path):
+            case FileEntry(opens=Path() as path):
                 desktop.quick_look(path)
+
+    @on(Button.Pressed, "#save-md")
+    def _save_markdown(self) -> None:
+        self.action_save("md")
+
+    @on(Button.Pressed, "#save-txt")
+    def _save_text(self) -> None:
+        self.action_save("txt")
+
+    def action_save(self, file_format: TranscriptFormat) -> None:
+        if not isinstance(self.current, TranscriptEntry):
+            return
+        try:
+            file = self.current.save(file_format)
+        except OSError as error:
+            self.notify(f"Could not save: {error}", severity="error", markup=False)
+            return
+        self._show_location()
+        self.notify(f"Saved {file.relative_to(Path.cwd(), walk_up=True)}", markup=False)
 
     @on(Button.Pressed, "#copy")
     def action_copy(self) -> None:
@@ -224,17 +356,14 @@ class OutputView(Horizontal):
     @work(exclusive=True)
     async def _preview(self) -> None:
         """Exclusive, so moving quickly down the list renders only where it stops."""
-        link = self.query_one("#link", Button)
         facts = self.query_one("#facts", Static)
         body = self.query_one("#body", VerticalScroll)
         await body.remove_children()
         match self.current:
-            case VideoEntry(label=label, url=url):
-                link.label = Content(url)
+            case VideoEntry(label=label):
                 facts.update("")
                 await body.mount(Static(label, markup=False))
-            case FileEntry(folder=folder, facts=details) as entry:
-                link.label = Content(f"{folder.relative_to(Path.cwd(), walk_up=True)}/")
+            case FileEntry(facts=details) as entry:
                 facts.update(details)
                 await body.mount(_preview_widget(entry))
         body.scroll_home(animate=False)
@@ -256,12 +385,16 @@ class FileScreen(Screen[None]):
         yield Footer()
 
 
-def entries(command: str, payload: Any) -> list[Entry]:
+def entries(command: str, payload: Any, *, timestamps: bool) -> list[Entry]:
     match command:
         case "video" if isinstance(payload, list):
-            return [entry for result in payload for entry in _result_entries(result)]
+            return [
+                entry
+                for result in payload
+                for entry in _result_entries(result, timestamps=timestamps)
+            ]
         case "video":
-            return _parts_entries(payload)
+            return _parts_entries(payload, timestamps=timestamps)
         case "search":
             return [_search_entry(result) for result in payload]
         case "channel":
@@ -275,6 +408,31 @@ def entries(command: str, payload: Any) -> list[Entry]:
 
 def entry_label(part: str, name: str) -> str:
     return f"{part:<{PART_COLUMN}}{name}"
+
+
+def collage_entry(page: Path, facts: str = "") -> FileEntry:
+    """`TITLE_screenshots_3x3_360p_page01.jpg` → `3x3_360p_page01.jpg`, short enough for one line of the list on a narrow terminal."""
+    name = short_name(page).removeprefix("screenshots_")
+    return FileEntry(entry_label("vision", name), page, facts)
+
+
+def transcript_entry(path: Path, facts: str, *, timestamps: bool) -> TranscriptEntry:
+    saved = read_json(path)
+    document = TranscriptDocument.from_dict(saved["data"])
+    layout = transcript_layout(document, timestamps=timestamps)
+    names = []
+    if document.rewrite is None:
+        names.append("original")
+    else:
+        if saved["key"]["refine"]:
+            names.append("refined")
+        if document.rewrite.translated:
+            names.append(f"in {document.language}")
+    if layout == "timed":
+        names.append("with times")
+    return TranscriptEntry(
+        entry_label("transcript", ", ".join(names)), path, facts, layout
+    )
 
 
 def warnings(payload: Any) -> list[str]:
@@ -296,12 +454,22 @@ def clock(seconds: float) -> str:
     return f"{hours}:{minute:02}:{second:02}" if hours else f"{minute}:{second:02}"
 
 
+def _folder_label(folder: Path) -> str:
+    """The end of the path, since a long title would push it out of view. `.youtube-toolkit/videos/TITLE_ID/results` → `…/results/`."""
+    shown = folder.relative_to(Path.cwd(), walk_up=True)
+    if len(shown.parts) == 4 and shown.parts[:2] == (ROOT_NAME, VIDEOS):
+        return f"…/{shown.name}/"
+    return f"{shown}/"
+
+
 def _preview_widget(entry: FileEntry) -> Widget:
     path = entry.path
     if not path.exists():
         return Static(f"{path.name} is no longer there.", markup=False)
     if isinstance(entry, JsonEntry):
         return _page_widget(entry)
+    if isinstance(entry, TranscriptEntry):
+        return Markdown(entry.text("md"), open_links=False)
     if path.suffix in desktop.TEXT_SUFFIXES:
         return Markdown(path.read_text(encoding="utf-8"), open_links=False)
     if path.suffix in IMAGE_SUFFIXES and Image is not None:
@@ -318,41 +486,45 @@ def _page_widget(entry: JsonEntry) -> Widget:
     return Static(page.content, classes="page")
 
 
-def _result_entries(result: dict[str, Any]) -> list[Entry]:
+def _result_entries(result: dict[str, Any], *, timestamps: bool) -> list[Entry]:
     parts = {
         name: part for name, part in result.items() if name not in ("url", "error")
     }
     heading = VideoEntry(entry_label("video", result["url"]), result["url"])
-    return [heading, *_parts_entries(parts)]
+    return [heading, *_parts_entries(parts, timestamps=timestamps)]
 
 
-def _parts_entries(parts: dict[str, Any]) -> list[Entry]:
+def _parts_entries(parts: dict[str, Any], *, timestamps: bool) -> list[Entry]:
     return [
-        entry for name, part in parts.items() for entry in _part_entries(name, part)
+        entry
+        for name, part in parts.items()
+        for entry in _part_entries(name, part, timestamps=timestamps)
     ]
 
 
-def _part_entries(name: str, part: Any) -> list[Entry]:
-    """Frames downloaded at given times come as a list, one file each; vision adds its collages after picks.json."""
+def _part_entries(name: str, part: Any, *, timestamps: bool) -> list[Entry]:
+    """Frames downloaded at given times come as a list, one file each; vision adds its collages after the list of picks."""
     if isinstance(part, list):
         return [_file_entry(name, item["path"]) for item in part]
+    if name == "transcript":
+        return [
+            transcript_entry(Path(part["path"]), _facts(part), timestamps=timestamps)
+        ]
     if name not in ("comments", "metadata", "vision"):
         return [_file_entry(name, part["path"], _facts(part))]
-    entries: list[Entry] = [
-        JsonEntry(
-            entry_label(name, Path(part["path"]).name),
-            Path(part["path"]),
-            _facts(part),
-            name,
-        )
+    path = Path(part["path"])
+    label = entry_label(name, short_name(path))
+    if name != "vision":
+        return [JsonEntry(label, path, _facts(part), name)]
+    collages = part["collages"]
+    return [
+        PicksEntry(label, path, _facts(part), name, tuple(map(Path, collages))),
+        *(collage_entry(Path(collage)) for collage in collages),
     ]
-    if name == "vision":
-        entries += [_file_entry(name, collage) for collage in part["collages"]]
-    return entries
 
 
 def _file_entry(name: str, path: str, facts: str = "") -> FileEntry:
-    return FileEntry(entry_label(name, Path(path).name), Path(path), facts)
+    return FileEntry(entry_label(name, short_name(Path(path))), Path(path), facts)
 
 
 def _facts(part: dict[str, Any]) -> str:

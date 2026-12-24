@@ -15,14 +15,14 @@ from ..artifacts import temporary_directory
 from ..execution import collect_concurrently, machine_slot, step
 from ..ffmpeg_utils import decode_frame, decode_frames_after
 from ..schemas import VideoMetadata, VideoRange, require_duration
+from ..video_files import VideoFiles, range_labels, time_label
 from ..youtube import PieceStream, UnreadableStream, YtDlpClient
-from .media import DOWNLOAD_SIZES, DownloadQuality, require_ffmpeg
-from .ranges import (
+from .media import (
+    DOWNLOAD_SIZES,
     MIN_DOWNLOAD_TIMEOUT_SECONDS,
+    DownloadQuality,
     download_timeout,
-    filename_stem,
-    range_stem,
-    time_label,
+    require_ffmpeg,
 )
 
 if TYPE_CHECKING:
@@ -67,14 +67,15 @@ def download_frames(
     fresh: bool,
     client: YtDlpClient,
 ) -> FrameFolderDownload:
-    """Save JPEGs named by time in the original video, such as `00h01m02.812s.jpg`, in a folder named like a video download plus the kind: `TITLE_CHANNEL_1080p_keyframes_ID`.
+    """Save JPEGs named by time in the original video, such as `TITLE_00h01m02.812s.jpg`, in the video's `keyframes_1080p/` or `frames_1080p/`, with any range.
 
     Keyframes keep every keyframe. Distinct frames use the vision sampler and discard cross-fades, near-blank views and near-duplicates.
     A completed folder is reused unless `fresh`. Work stays in a .part folder until every frame is saved.
     """
     metadata = VideoMetadata.from_yt_dlp(payload)
     span = VideoRange.resolve(metadata, start, end)
-    directory = Path.cwd() / range_stem(metadata, span, quality, kind)
+    files = VideoFiles.for_video(metadata.video_id, metadata.title)
+    directory = files.frame_folder(kind, quality, *range_labels(span))
     if directory.exists() and not fresh:
         return {
             "path": str(directory),
@@ -109,9 +110,7 @@ def download_frames(
                 distinct=kind == "frames",
             )
         for frame in frames:
-            frame.image_path.rename(
-                partial / f"{time_label(frame.timestamp_seconds)}.jpg"
-            )
+            frame.image_path.rename(partial / files.frame_name(frame.timestamp_seconds))
         shutil.rmtree(directory, ignore_errors=True)
         partial.rename(directory)
     finally:
@@ -127,7 +126,7 @@ def download_frames_at(
     fresh: bool,
     client: YtDlpClient,
 ) -> list[FrameDownload]:
-    """Save the first frame at or after each requested second as a JPEG named like a video download with its time, `TITLE_CHANNEL_720p_00h01m15.000s_ID.jpg`. Return one result per distinct time in input order.
+    """Save the first frame at or after each requested second in the video's results, as `TITLE_720p_00h01m15.000s.jpg`. Return one result per distinct time in input order.
 
     An existing JPEG of the requested size is reused unless `fresh`.
     Missing frames come from stream pieces, falling back to short clips when pieces are unavailable or repeatedly refused.
@@ -139,14 +138,15 @@ def download_frames_at(
         raise ValueError(
             f"Frame time {outside:g} seconds is outside the video, which is {duration:g} seconds long"
         )
+    files = VideoFiles.for_video(metadata.video_id, metadata.title)
     paths = {
-        time: Path.cwd() / f"{filename_stem(metadata, quality, time_label(time))}.jpg"
-        for time in times
+        time: files.result(quality, time_label(time), suffix=".jpg") for time in times
     }
     frame_size = width, height = DOWNLOAD_SIZES[quality]
     missing = _missing_frames(paths, frame_size, fresh=fresh)
     if missing:
         ffmpeg_path = require_ffmpeg()
+        files.results.mkdir(parents=True, exist_ok=True)
         with temporary_directory("clips-") as directory:
             try:
                 stream = client.picture_stream(payload, height=height)
@@ -193,7 +193,7 @@ def download_frames_every(
     fresh: bool,
     client: YtDlpClient,
 ) -> FrameFolderDownload:
-    """Sample from `start` up to but excluding `end` in steps of `interval` seconds. A JPEG is named for the requested time even if the first available frame is later, in a folder such as `TITLE_CHANNEL_360p_every10s_01h00m00.000s_02h00m00.000s_ID`.
+    """Sample from `start` up to but excluding `end` in steps of `interval` seconds. A JPEG is named for the requested time even if the first available frame is later, in the video's folder such as `frames_360p_every10s_01h00m00.000s_02h00m00.000s/`.
 
     Unless `fresh`, a rerun fetches only missing or wrong-sized frames. The folder reports `reused` when nothing was fetched.
     """
@@ -205,9 +205,12 @@ def download_frames_every(
         raise ValueError(
             f"A frame every {interval:g} seconds is {count:,} frames, over the limit of {MAX_INTERVAL_FRAMES:,}; choose a longer interval or narrow the range with --start and --end"
         )
-    directory = Path.cwd() / range_stem(metadata, span, quality, f"every{interval:g}s")
+    files = VideoFiles.for_video(metadata.video_id, metadata.title)
+    directory = files.frame_folder(
+        "frames", quality, f"every{interval:g}s", *range_labels(span)
+    )
     times = [round(span.start + index * interval, 6) for index in range(count)]
-    paths = {time: directory / f"{time_label(time)}.jpg" for time in times}
+    paths = {time: directory / files.frame_name(time) for time in times}
     frame_size = DOWNLOAD_SIZES[quality]
     missing = _missing_frames(paths, frame_size, fresh=fresh)
     after_end: list[float] = []
@@ -219,7 +222,7 @@ def download_frames_every(
             raise RuntimeError(
                 f"Cannot read this video's stream in pieces: {error}; --download keyframes fetches the range whole instead"
             ) from error
-        directory.mkdir(exist_ok=True)
+        directory.mkdir(parents=True, exist_ok=True)
         with temporary_directory("pieces-") as pieces:
             # YouTube rounds a video's length, so the last times can lie after its last frame.
             refused, after_end = _save_from_pieces(

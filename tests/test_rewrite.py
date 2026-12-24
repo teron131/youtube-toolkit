@@ -1,5 +1,6 @@
 """Transcript rewrites on each route, and sentence splitting."""
 
+from dataclasses import replace
 from pathlib import Path
 import re
 from types import SimpleNamespace
@@ -67,9 +68,7 @@ def fake_openai(monkeypatch, answer, starts=lambda _lines: "NONE"):
 
 
 def saved(document: TranscriptDocument) -> Cached[TranscriptDocument]:
-    return Cached(
-        document, False, Path.cwd() / "transcripts" / "original_fallback.json"
-    )
+    return Cached(document, False, Path.cwd() / "sources" / "TITLE_transcript.json")
 
 
 def rewrite(
@@ -124,6 +123,9 @@ def test_transcripts_already_in_the_target_language_come_back_unchanged(
     assert refined.segments == [TranscriptSegment(0, 1, "T Hi")]
     assert refined.rewrite == TranscriptRewrite("example/model", translated=False)
     assert "Correct YouTube transcript lines" in requests[0]["system"]
+    asked = len(requests)
+    assert rewrite(document, language=None, refine=True, article=False) == refined
+    assert len(requests) == asked
 
 
 def test_a_rewrite_with_the_same_settings_is_reused_until_fresh(
@@ -137,16 +139,18 @@ def test_a_rewrite_with_the_same_settings_is_reused_until_fresh(
         )
     )
 
-    def run(*, article: bool, fresh: bool) -> Cached[TranscriptDocument]:
+    def run(
+        *, article: bool, fresh: bool, config: LLMConfig = CONFIG
+    ) -> Cached[TranscriptDocument]:
         return rewrite_transcript(
-            original, CONFIG, language="en", refine=False, article=article, fresh=fresh
+            original, config, language="en", refine=False, article=article, fresh=fresh
         )
 
     first = run(article=False, fresh=False)
     assert first.value.segments == [TranscriptSegment(0, 1, "T Hola")]
     assert first.value.rewrite == TranscriptRewrite("example/model", translated=True)
     assert not first.reused
-    assert first.path.parent == tmp_path / "transcripts"
+    assert first.path == tmp_path / "sources" / "TITLE_transcript_en_timed.json"
     asked = len(requests)
 
     again = run(article=False, fresh=False)
@@ -158,6 +162,11 @@ def test_a_rewrite_with_the_same_settings_is_reused_until_fresh(
     assert len(requests) == 2 * asked
 
     assert run(article=True, fresh=False).path != first.path
+
+    newer = replace(CONFIG, model="example/newer")
+    replaced = run(article=False, fresh=False, config=newer)
+    assert (replaced.reused, replaced.path) == (False, first.path)
+    assert replaced.value.rewrite == TranscriptRewrite("example/newer", translated=True)
 
 
 def test_requests_list_the_names_said_more_than_once(monkeypatch, tmp_path) -> None:

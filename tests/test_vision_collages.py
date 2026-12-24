@@ -59,15 +59,16 @@ def test_collage_renderer_uses_six_540p_frames_per_progressive_jpeg(
         "_decode",
         lambda *_args, **_kwargs: pytest.fail("renderer must not decode"),
     )
-    paths = collages.render_collages(
+    paths = [tmp_path / f"results/page{number}.jpg" for number in range(1, 3)]
+    collages.render_collages(
         frames,
-        tmp_path / "vision",
+        paths,
         rows=DEFAULT_VISION_ROWS,
         columns=DEFAULT_VISION_COLUMNS,
         frame_size=VISION_RESOLUTIONS[DEFAULT_VISION_RESOLUTION],
         timestamp_annotation=True,
     )
-    assert paths == [tmp_path / "vision/page1.jpg", tmp_path / "vision/page2.jpg"]
+    assert sorted((tmp_path / "results").iterdir()) == paths
     with Image.open(paths[0]) as image:
         assert image.size == (1938, 1716)
         assert image.info["progressive"] == 1
@@ -86,14 +87,15 @@ def test_collage_pages_hold_the_grid_at_full_frame_size(
     tmp_path, rows, columns, frame_size, timestamp_annotation, pages, page_size
 ) -> None:
     frames = [make_frame(float(index)) for index in range(7)]
-    paths = collages.render_collages(
+    paths = [tmp_path / f"results/page{number}.jpg" for number in range(1, pages + 1)]
+    collages.render_collages(
         frames,
-        tmp_path / "vision",
+        paths,
         rows=rows,
         columns=columns,
         frame_size=frame_size,
         timestamp_annotation=timestamp_annotation,
     )
-    assert len(paths) == pages
+    assert collages.page_count(len(frames), rows=rows, columns=columns) == pages
     with Image.open(paths[0]) as image:
         assert image.size == page_size

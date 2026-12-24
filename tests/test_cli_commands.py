@@ -2,7 +2,7 @@
 
 import argparse
 import asyncio
-from dataclasses import replace
+from dataclasses import asdict, replace
 import json
 import os
 from pathlib import Path
@@ -15,14 +15,16 @@ import httpx2
 import numpy as np
 from PIL import Image
 import pytest
-from textual.widgets import Input, Select, TabbedContent
+from textual.widgets import Button, Input, OptionList, Select, TabbedContent
 
 from youtube_toolkit import config, decisions, summary
-from youtube_toolkit.artifacts import Cached
+from youtube_toolkit.artifacts import Cached, save_json
 from youtube_toolkit.cli import commands, health, setup
 from youtube_toolkit.cli.__main__ import main
 from youtube_toolkit.cli.parser import build_parser
 from youtube_toolkit.cli.tui.app import ToolkitApp
+from youtube_toolkit.cli.tui.library import LibraryScreen
+from youtube_toolkit.cli.tui.outputs import PicksEntry, entries
 from youtube_toolkit.download import frames as frame_downloads, media
 from youtube_toolkit.schemas import (
     TranscriptDocument,
@@ -32,6 +34,7 @@ from youtube_toolkit.schemas import (
     VideoMetadata,
 )
 from youtube_toolkit.search.request import ChannelTarget, SearchRequest
+from youtube_toolkit.video_files import saved_videos
 from youtube_toolkit.youtube import PieceStream, UnreadableStream, YtDlpClient
 
 VIDEOS = Path(".youtube-toolkit/videos")
@@ -120,7 +123,7 @@ def test_video_command_saves_metadata_alone_without_part_flags(
     monkeypatch.setattr(commands, "YtDlpClient", FakeClient)
 
     assert main(["video", "JpSHyEIZ_bo"]) == 0
-    path = tmp_path / VIDEOS / "Example_JpSHyEIZ_bo" / "metadata.json"
+    path = tmp_path / VIDEOS / "Example_JpSHyEIZ_bo/sources/Example_metadata.json"
     assert json.loads(capsys.readouterr().out) == {
         "metadata": {
             "path": str(path),
@@ -174,12 +177,12 @@ def test_several_videos_come_back_as_a_list_and_one_that_fails_leaves_the_others
     captured = capsys.readouterr()
     first, failed, last = json.loads(captured.out)
     assert first["url"] == "https://www.youtube.com/watch?v=JpSHyEIZ_bo"
-    assert Path(first["metadata"]["path"]).parent.name == "TITLE_JpSHyEIZ_bo"
+    assert Path(first["metadata"]["path"]).parts[-3] == "TITLE_JpSHyEIZ_bo"
     assert failed == {
         "url": "https://www.youtube.com/watch?v=dQw4w9WgXcQ",
         "error": "Video unavailable",
     }
-    assert Path(last["metadata"]["path"]).parent.name == "TITLE_5Bmp9cz1JN8"
+    assert Path(last["metadata"]["path"]).parts[-3] == "TITLE_5Bmp9cz1JN8"
     assert sorted(looked_up) == ["5Bmp9cz1JN8", "JpSHyEIZ_bo", "dQw4w9WgXcQ"]
     assert "error: 1 of 3 videos failed" in captured.err
     assert main(["video", "dQw4w9WgXcQ", "dQw4w9WgXcQ"]) == 1
@@ -231,6 +234,10 @@ def test_all_of_several_videos_failing_still_lists_each_error(
         (
             ["video", "JpSHyEIZ_bo", "--transcript", "dQw4w9WgXcQ"],
             "give every url together, before the options",
+        ),
+        (
+            ["video", "JpSHyEIZ_bo", "--transcript", "srt"],
+            "choose from md, txt, json)\n",
         ),
         (
             ["video", "--at", "1:15", "JpSHyEIZ_bo", "--download", "frames"],
@@ -357,7 +364,7 @@ def test_comments_search_saves_matches_and_records_the_full_sample(
     assert main(["video", "JpSHyEIZ_bo", "--comments", *arguments]) == 0
 
     captured = capsys.readouterr()
-    path = tmp_path / VIDEOS / "Example_JpSHyEIZ_bo" / "comments.json"
+    path = tmp_path / VIDEOS / "Example_JpSHyEIZ_bo/sources/Example_comments.json"
     assert json.loads(captured.out) == {
         "comments": {"path": str(path), "matches": len(expected_ids), "sampled": 3}
     }
@@ -557,6 +564,17 @@ def test_video_transcript_saves_a_reading_copy_and_reuses_the_fetch(
         "Transcript source: manual captions\n"
     )
 
+    assert main(["video", "JpSHyEIZ_bo", "--transcript", "json"]) == 0
+
+    result = json.loads(capsys.readouterr().out)["transcript"]
+    source = Path(result.pop("path"))
+    assert result == {"language": "en", "source": "subtitles", "reused": False}
+    assert [path.name for path in source.parent.iterdir()] == [source.name]
+    assert json.loads(source.read_text(encoding="utf-8"))["data"]["segments"] == [
+        {"start_seconds": 0.0, "end_seconds": 2.5, "text": "First sentence."},
+        {"start_seconds": 62.0, "end_seconds": 65.0, "text": "Second sentence."},
+    ]
+
     assert main(["video", "JpSHyEIZ_bo", "--transcript"]) == 0
 
     result = json.loads(capsys.readouterr().out)["transcript"]
@@ -568,23 +586,41 @@ def test_video_transcript_saves_a_reading_copy_and_reuses_the_fetch(
         "characters": len(text),
         "language": "en",
         "source": "subtitles",
-        "reused": False,
+        "reused": True,
     }
-    assert path.parent == tmp_path / VIDEOS / "Ray_tracing_JpSHyEIZ_bo" / "transcripts"
-    assert path.name.startswith("original_fallback-")
-    assert path.suffix == ".md"
-    assert path.with_suffix(".json").is_file()
+    folder = tmp_path / VIDEOS / "Ray_tracing_JpSHyEIZ_bo"
+    assert source == folder / "sources" / "Ray_tracing_transcript.json"
+    assert path == folder / "results" / "Ray_tracing_transcript.md"
     assert path.read_text(encoding="utf-8") == text
 
     assert main(["video", "JpSHyEIZ_bo", "--transcript", "--timestamps"]) == 0
     timed = json.loads(capsys.readouterr().out)["transcript"]
-    assert timed["path"] == str(path.with_suffix(".timed.md"))
+    assert timed["path"] == str(path.with_name("Ray_tracing_transcript_timed.md"))
     assert timed["reused"] is True
     assert len(caption_fetches) == 1
     assert Path(timed["path"]).read_text(encoding="utf-8") == (
         header
         + "\n## Intro\n\n[00:00:00] First sentence.\n\n## Dark matter\n\n[00:01:02] Second sentence.\n"
     )
+
+    plain_header = header.removeprefix("# ").replace("  \n", "\n")
+    for flags, label, body in [
+        ([], "", "First sentence.\n\nDark matter\n\nSecond sentence.\n"),
+        (
+            ["--timestamps"],
+            "_timed",
+            "[00:00:00] First sentence.\n\nDark matter\n\n[00:01:02] Second sentence.\n",
+        ),
+    ]:
+        assert main(["video", "JpSHyEIZ_bo", "--transcript", "txt", *flags]) == 0
+        plain = json.loads(capsys.readouterr().out)["transcript"]
+        assert plain["path"] == str(path.with_name(f"{path.stem}{label}.txt"))
+        assert plain["reused"] is True
+        assert Path(plain["path"]).read_text(encoding="utf-8") == (
+            f"{plain_header}\nIntro\n\n{body}"
+        )
+    assert len(caption_fetches) == 1
+    assert path.read_text(encoding="utf-8") == text
 
     assert main(["video", "JpSHyEIZ_bo", "--transcript", "--fresh"]) == 0
     assert json.loads(capsys.readouterr().out)["transcript"]["reused"] is False
@@ -639,14 +675,14 @@ def test_a_speech_to_text_transcript_names_the_model_that_transcribed_it(
         commands,
         "fetch_transcript",
         lambda _video_ref, **_options: Cached(
-            document, False, tmp_path / "original_always-abc.json"
+            document, False, tmp_path / "sources" / "TITLE_transcript_stt.json"
         ),
     )
 
     assert main(["video", "JpSHyEIZ_bo", "--transcript"]) == 0
 
     path = Path(json.loads(capsys.readouterr().out)["transcript"]["path"])
-    assert path == tmp_path / "original_always-abc.md"
+    assert path == tmp_path / "results" / "TITLE_transcript_stt.md"
     assert (
         "Transcript source: speech-to-text  \nTranscribed by: grok-voice-transcribe-2.0\n"
         in path.read_text(encoding="utf-8")
@@ -678,7 +714,7 @@ def test_speech_to_text_that_ends_long_before_the_video_warns(
         commands,
         "fetch_transcript",
         lambda _video_ref, **_options: Cached(
-            document, True, tmp_path / "original_fallback.json"
+            document, True, tmp_path / "sources" / "TITLE_transcript.json"
         ),
     )
 
@@ -713,10 +749,11 @@ def test_video_parts_share_one_metadata_fetch_and_each_save_a_file(
             TranscriptSegment(10.0, 20.0, "The ray tracer."),
         ],
     )
-    transcripts = tmp_path / VIDEOS / "Ray_tracing_JpSHyEIZ_bo" / "transcripts"
+    folder = tmp_path / VIDEOS / "Ray_tracing_JpSHyEIZ_bo"
+    sources = folder / "sources"
     vision = {
-        "path": str(tmp_path / "picks.json"),
-        "collages": [str(tmp_path / "page1.jpg")],
+        "path": str(tmp_path / "sources/TITLE_screenshots.json"),
+        "collages": [str(tmp_path / "results/TITLE_screenshots_page01.jpg")],
         "frames": 1,
         "selection_mode": "visual",
         "warnings": [],
@@ -728,7 +765,7 @@ def test_video_parts_share_one_metadata_fetch_and_each_save_a_file(
     def fetch_transcript(_video_ref, *, stt, client, metadata, fresh):
         policies.append(stt)
         received.append(metadata)
-        return Cached(document, False, transcripts / "original_always-abc.json")
+        return Cached(document, False, sources / "Ray_tracing_transcript_stt.json")
 
     def sample_vision(_video_ref, *, metadata, document, start, end, fresh, video_path):
         received.extend([metadata, document])
@@ -748,7 +785,7 @@ def test_video_parts_share_one_metadata_fetch_and_each_save_a_file(
                 rewrite=TranscriptRewrite("example/model", translated=True),
             ),
             False,
-            transcripts / "ja_article-def.json",
+            sources / "Ray_tracing_transcript_stt_ja.json",
         ),
     )
 
@@ -756,7 +793,7 @@ def test_video_parts_share_one_metadata_fetch_and_each_save_a_file(
 
     def summarize_transcript(transcript, _llm, *, language, fresh):
         summaries.append((transcript.value, language))
-        return Cached("Summary.", False, transcripts.parent / "summaries" / "ja-1.json")
+        return Cached("Summary.", False, sources / "Ray_tracing_summary_stt_ja.json")
 
     monkeypatch.setattr(summary, "summarize_transcript", summarize_transcript)
 
@@ -766,15 +803,17 @@ def test_video_parts_share_one_metadata_fetch_and_each_save_a_file(
     output = json.loads(capsys.readouterr().out)
     assert list(output) == ["transcript", "summary", "vision", "metadata"]
     assert output["metadata"]["title"] == "Ray tracing"
-    assert output["metadata"]["path"] == str(transcripts.parent / "metadata.json")
-    assert output["transcript"]["path"] == str(transcripts / "ja_article-def.md")
+    assert output["metadata"]["path"] == str(sources / "Ray_tracing_metadata.json")
+    assert output["transcript"]["path"] == str(
+        folder / "results" / "Ray_tracing_transcript_stt_ja.md"
+    )
     assert output["transcript"]["language"] == "ja"
     assert (
         Path(output["transcript"]["path"])
         .read_text(encoding="utf-8")
         .endswith("\n\nTranslated.\n")
     )
-    summary_path = transcripts.parent / "summaries" / "ja-1.md"
+    summary_path = folder / "results" / "Ray_tracing_summary_stt_ja.md"
     summary_text = summary_path.read_text(encoding="utf-8")
     assert output["summary"] == {
         "path": str(summary_path),
@@ -816,7 +855,7 @@ def test_video_summary_alone_gives_only_the_summary(
         commands,
         "fetch_transcript",
         lambda _video_ref, **_options: Cached(
-            document, False, tmp_path / "transcripts" / "original-abc.json"
+            document, False, tmp_path / "sources" / "TITLE_transcript.json"
         ),
     )
     monkeypatch.setattr(
@@ -824,7 +863,7 @@ def test_video_summary_alone_gives_only_the_summary(
         "summarize_transcript",
         lambda _transcript, _llm, *, language, fresh: (
             languages.append(language)
-            or Cached("Summary.", False, tmp_path / "summaries" / "summary-abc.json")
+            or Cached("Summary.", False, tmp_path / "sources" / "TITLE_summary.json")
         ),
     )
     monkeypatch.setattr(
@@ -833,7 +872,7 @@ def test_video_summary_alone_gives_only_the_summary(
     )
 
     assert main(["video", "JpSHyEIZ_bo", *flags]) == 0
-    path = tmp_path / "summaries" / "summary-abc.md"
+    path = tmp_path / "results" / "TITLE_summary.md"
     assert json.loads(capsys.readouterr().out) == {
         "summary": {
             "path": str(path),
@@ -948,12 +987,16 @@ def downloads(monkeypatch):
     return calls
 
 
-def test_a_video_downloads_whole_at_1080p_under_its_title_and_channel(
+def results_folder(tmp_path: Path, video_id: str = "JpSHyEIZ_bo") -> Path:
+    return tmp_path / VIDEOS / f"Ray_tracing_{video_id}" / "results"
+
+
+def test_a_video_downloads_whole_at_1080p_into_its_own_folder(
     capsys, tmp_path, downloads
 ) -> None:
     assert main(["video", "JpSHyEIZ_bo", "--download"]) == 0
 
-    path = tmp_path / "Ray_tracing_Example_Channel_1080p_JpSHyEIZ_bo.mp4"
+    path = results_folder(tmp_path) / "Ray_tracing_1080p.mp4"
     assert json.loads(capsys.readouterr().out) == {
         "download": {
             "path": str(path),
@@ -984,8 +1027,7 @@ def test_a_range_of_sound_downloads_alone_and_stops_at_the_videos_end(
     assert main(["video", "JpSHyEIZ_bo", *arguments]) == 0
 
     path = (
-        tmp_path
-        / "Ray_tracing_Example_Channel_00h01m15.000s_00h05m00.000s_JpSHyEIZ_bo.m4a"
+        results_folder(tmp_path) / "Ray_tracing_sound_00h01m15.000s_00h05m00.000s.m4a"
     )
     assert json.loads(capsys.readouterr().out) == {
         "download": {"path": str(path), "bytes": len(b"media"), "reused": False}
@@ -1006,9 +1048,9 @@ def test_an_earlier_download_comes_back_reused_unless_fresh(
         lambda _path: {"video": 60.0, "audio": 60.0},
     )
     earlier = (
-        tmp_path
-        / "Ray_tracing_Example_Channel_720p_00h01m00.000s_00h02m00.000s_JpSHyEIZ_bo.mp4"
+        results_folder(tmp_path) / "Ray_tracing_720p_00h01m00.000s_00h02m00.000s.mp4"
     )
+    earlier.parent.mkdir(parents=True)
     earlier.write_bytes(b"earlier")
     clip = ["video", "JpSHyEIZ_bo", "--download", "--quality", "720p"]
     clip += ["--start", "1:00", "--end", "2:00"]
@@ -1026,8 +1068,8 @@ def test_an_earlier_download_comes_back_reused_unless_fresh(
     assert main([*clip[:-1], "2:01"]) == 0
     assert main(["video", "JpSHyEIZ_bo", "--download", "--quality", "360p"]) == 0
     assert [path.name for _, path, _ in downloads] == [
-        "Ray_tracing_Example_Channel_720p_00h01m00.000s_00h02m01.000s_JpSHyEIZ_bo.mp4",
-        "Ray_tracing_Example_Channel_360p_JpSHyEIZ_bo.mp4",
+        "Ray_tracing_720p_00h01m00.000s_00h02m01.000s.mp4",
+        "Ray_tracing_360p.mp4",
     ]
     capsys.readouterr()
     assert main([*clip, "--fresh"]) == 0
@@ -1036,12 +1078,12 @@ def test_an_earlier_download_comes_back_reused_unless_fresh(
     assert downloads[-1][2]["overwrite"] is True
 
 
-def test_videos_of_one_title_and_channel_download_to_their_own_files(
+def test_videos_of_one_title_download_to_their_own_folders(
     capsys, tmp_path, downloads
 ) -> None:
     command = ["video", "JpSHyEIZ_bo", "dQw4w9WgXcQ", "--download", "audio"]
     paths = [
-        tmp_path / f"Ray_tracing_Example_Channel_{video_id}.m4a"
+        results_folder(tmp_path, video_id) / "Ray_tracing_sound.m4a"
         for video_id in ("JpSHyEIZ_bo", "dQw4w9WgXcQ")
     ]
 
@@ -1101,10 +1143,7 @@ def test_a_batch_downloads_each_listed_range_looking_each_video_up_once(
     ]
     assert {saved.name: options["section"] for _, saved, options in downloads} == {
         "a.mp4": (60.0, 75.5),
-        "Ray_tracing_Example_Channel_720p_00h01m30.000s_00h01m40.000s_JpSHyEIZ_bo.mp4": (
-            90.0,
-            100.0,
-        ),
+        "Ray_tracing_720p_00h01m30.000s_00h01m40.000s.mp4": (90.0, 100.0),
         "b.mp4": None,
     }
     assert sorted(looked_up) == ["JpSHyEIZ_bo", "dQw4w9WgXcQ"]
@@ -1165,19 +1204,20 @@ def test_a_batch_list_that_cannot_be_read_fails_before_any_download(
 @pytest.mark.parametrize(
     ("kind", "name", "held"),
     [
-        ("video", "1080p_00h01m00.000s_00h02m00.000s_JpSHyEIZ_bo.mp4", {"video": 60.0}),
+        ("video", "1080p_00h01m00.000s_00h02m00.000s.mp4", {"video": 60.0}),
         (
             "video",
-            "1080p_00h01m00.000s_00h02m00.000s_JpSHyEIZ_bo.mp4",
+            "1080p_00h01m00.000s_00h02m00.000s.mp4",
             {"video": 60.0, "audio": 12.0},
         ),
-        ("audio", "00h01m00.000s_00h02m00.000s_JpSHyEIZ_bo.m4a", {}),
+        ("audio", "sound_00h01m00.000s_00h02m00.000s.m4a", {}),
     ],
 )
 def test_an_earlier_range_missing_part_of_a_stream_downloads_again(
     monkeypatch, capsys, tmp_path, downloads, kind, name, held
 ) -> None:
-    earlier = tmp_path / f"Ray_tracing_Example_Channel_{name}"
+    earlier = results_folder(tmp_path) / f"Ray_tracing_{name}"
+    earlier.parent.mkdir(parents=True)
     earlier.write_bytes(b"earlier")
     monkeypatch.setattr(
         "youtube_toolkit.ffmpeg_utils.stream_seconds", lambda _path: held
@@ -1337,17 +1377,15 @@ def test_frames_download_into_a_folder_named_by_quality_kind_and_range(
 
     assert main(clip) == 0
 
-    folder = (
-        tmp_path
-        / "Ray_tracing_Example_Channel_720p_frames_00h01m00.000s_00h02m00.000s_JpSHyEIZ_bo"
-    )
+    video = tmp_path / VIDEOS / "Ray_tracing_JpSHyEIZ_bo"
+    folder = video / "frames_720p_00h01m00.000s_00h02m00.000s"
     assert json.loads(capsys.readouterr().out) == {
         "download": {"path": str(folder), "frames": 2, "reused": False}
     }
     # Names round down to the millisecond and list in time order.
     assert sorted(path.name for path in folder.iterdir()) == [
-        "00h01m02.812s.jpg",
-        "00h01m10.000s.jpg",
+        "Ray_tracing_00h01m02.812s.jpg",
+        "Ray_tracing_00h01m10.000s.jpg",
     ]
     assert downloads[0][2] == {
         "height": 720,
@@ -1356,7 +1394,7 @@ def test_frames_download_into_a_folder_named_by_quality_kind_and_range(
         "timeout_seconds": 600,
     }
     assert frame_extraction == [(60.0, 60.0, (1280, 720), True)]
-    assert not list(tmp_path.glob("*.part"))
+    assert list(video.iterdir()) == [folder]
     assert not list((tmp_path / ".youtube-toolkit/tmp").iterdir())
     assert main(clip) == 0
     assert json.loads(capsys.readouterr().out) == {
@@ -1364,18 +1402,15 @@ def test_frames_download_into_a_folder_named_by_quality_kind_and_range(
     }
     assert len(downloads) == 1
     assert main(["video", "JpSHyEIZ_bo", "--download", "keyframes"]) == 0
-    assert (
-        tmp_path / "Ray_tracing_Example_Channel_1080p_keyframes_JpSHyEIZ_bo"
-    ).is_dir()
+    assert (video / "keyframes_1080p").is_dir()
     assert frame_extraction[-1] == (0.0, 300, (1920, 1080), False)
 
 
 def test_frames_at_given_times_download_together_and_come_back_when_present(
     monkeypatch, capsys, tmp_path, downloads
 ) -> None:
-    earlier = (
-        tmp_path / "Ray_tracing_Example_Channel_360p_00h01m15.000s_JpSHyEIZ_bo.jpg"
-    )
+    earlier = results_folder(tmp_path) / "Ray_tracing_360p_00h01m15.000s.jpg"
+    earlier.parent.mkdir(parents=True)
     Image.new("RGB", (640, 360), "red").save(earlier)
     earlier_bytes = earlier.read_bytes()
     monkeypatch.setattr(commands, "require_vision", lambda: None)
@@ -1403,17 +1438,17 @@ def test_frames_at_given_times_download_together_and_come_back_when_present(
         == 0
     )
 
-    results = json.loads(capsys.readouterr().out)["download"]
-    assert [Path(result["path"]).name for result in results] == [
-        "Ray_tracing_Example_Channel_360p_00h00m30.000s_JpSHyEIZ_bo.jpg",
-        "Ray_tracing_Example_Channel_360p_00h01m15.000s_JpSHyEIZ_bo.jpg",
-        "Ray_tracing_Example_Channel_360p_00h04m59.000s_JpSHyEIZ_bo.jpg",
+    frames = json.loads(capsys.readouterr().out)["download"]
+    assert [Path(frame["path"]).name for frame in frames] == [
+        "Ray_tracing_360p_00h00m30.000s.jpg",
+        "Ray_tracing_360p_00h01m15.000s.jpg",
+        "Ray_tracing_360p_00h04m59.000s.jpg",
     ]
-    assert [result["reused"] for result in results] == [False, True, False]
+    assert [frame["reused"] for frame in frames] == [False, True, False]
     [(_, _, options)] = downloads
     assert options["sections"] == [(30.0, 31.0), (299.0, 300)]
     assert options["height"] == 360
-    with Image.open(results[0]["path"]) as image:
+    with Image.open(frames[0]["path"]) as image:
         assert image.size == (640, 360)
     assert earlier.read_bytes() == earlier_bytes
     assert main(["video", "JpSHyEIZ_bo", "--download", "frames", "--at", "5:00"]) == 1
@@ -1480,7 +1515,9 @@ def test_frames_at_an_interval_are_fetched_again_only_once_missing_or_cropped(
     command += ["--every", "2.5", "--start", "2", "--end", "20"]
     folder = (
         tmp_path
-        / "Ray_tracing_Example_Channel_360p_every2.5s_00h00m02.000s_00h00m20.000s_JpSHyEIZ_bo"
+        / VIDEOS
+        / "Ray_tracing_JpSHyEIZ_bo"
+        / "frames_360p_every2.5s_00h00m02.000s_00h00m20.000s"
     )
 
     def shades() -> dict[str, int]:
@@ -1488,7 +1525,9 @@ def test_frames_at_an_interval_are_fetched_again_only_once_missing_or_cropped(
         for path in folder.glob("*.jpg"):
             with Image.open(path) as image:
                 assert image.size == (640, 360)
-                found[path.stem] = int(np.asarray(image)[0, 0, 0])
+                found[path.stem.removeprefix("Ray_tracing_")] = int(
+                    np.asarray(image)[0, 0, 0]
+                )
         return found
 
     assert main(command) == 0
@@ -1504,8 +1543,8 @@ def test_frames_at_an_interval_are_fetched_again_only_once_missing_or_cropped(
         "00h00m09.500s": 100,
         "00h00m12.000s": 120,
     }
-    (folder / "00h00m02.000s.jpg").unlink()
-    cropped = folder / "00h00m07.000s.jpg"
+    (folder / "Ray_tracing_00h00m02.000s.jpg").unlink()
+    cropped = folder / "Ray_tracing_00h00m07.000s.jpg"
     Image.new("RGB", (300, 42)).save(cropped)
     crops = folder / "crops"
     crops.mkdir()
@@ -1550,12 +1589,12 @@ def test_an_interval_refused_partway_keeps_its_frames_and_is_finished_by_a_rerun
     assert main(command) == 1
 
     assert "YouTube kept refusing" in capsys.readouterr().err
-    [folder] = tmp_path.glob("*_every5s_*")
+    [folder] = tmp_path.glob(f"{VIDEOS}/*/frames_360p_every5s_*")
     # One frame to a piece, so the frames left are the pieces left.
     left = [
         piece
         for piece, second in enumerate((0, 5, 10))
-        if not (folder / f"00h00m{second:02d}.000s.jpg").exists()
+        if not (folder / f"Ray_tracing_00h00m{second:02d}.000s.jpg").exists()
     ]
     assert 1 in left
     pieces_read.clear()
@@ -1692,8 +1731,9 @@ def test_video_help_names_the_positional_url(capsys) -> None:
         build_parser().parse_args(["video", "--help"])
 
     output = capsys.readouterr().out
-    assert "usage: youtube video [-h] [--transcript] [--timestamps]" in " ".join(
-        output.split()
+    assert (
+        "usage: youtube video [-h] [--transcript [{md,txt,json}]] [--timestamps]"
+        in " ".join(output.split())
     )
     assert "YouTube video URLs or IDs" in output
     assert "video_ref" not in output
@@ -2021,6 +2061,63 @@ def test_vision_requires_dependencies_before_fetch(monkeypatch, capsys) -> None:
     monkeypatch.setattr(commands, "require_vision", reject)
     assert main(["video", "JpSHyEIZ_bo", "--vision"]) == 1
     assert "Vision dependencies missing" in capsys.readouterr().err
+
+
+def test_the_library_writes_a_transcript_file_only_when_saved() -> None:
+    folder = VIDEOS / "Title_JpSHyEIZ_bo"
+    document = TranscriptDocument(
+        metadata=VideoMetadata(
+            video_id="JpSHyEIZ_bo", url="https://www.youtube.com/watch?v=JpSHyEIZ_bo"
+        ),
+        language="en",
+        source="subtitles",
+        segments=[TranscriptSegment(0.0, 2.5, "First sentence.")],
+    )
+    saved = {"key": {"stt": "fallback"}, "data": asdict(document)}
+    # The second is what semantic search leaves behind.
+    for name in ("Title_transcript.json", "Title_transcript_captions.json"):
+        save_json(folder / "sources" / name, saved)
+
+    async def save() -> None:
+        app = ToolkitApp()
+        async with app.run_test(size=(80, 24)) as pilot:
+            app.push_screen(LibraryScreen(saved_videos()[0]))
+            await pilot.pause()
+            outputs = app.screen.query_one("#outputs", OptionList)
+            assert [str(option.prompt) for option in outputs.options] == [
+                "transcript original",
+                "transcript original, with times",
+                "video      take to the video form",
+            ]
+            assert not app.screen.query_one("#open").display
+            link = app.screen.query_one("#link", Button)
+            assert str(link.label) == "…/sources/"
+            await pilot.press("down")
+            await pilot.click("#save-txt")
+            await pilot.pause()
+            assert app.screen.query_one("#open").display
+            assert str(link.label) == "…/results/"
+
+    asyncio.run(save())
+    [file] = (folder / "results").iterdir()
+    assert file.name == "Title_transcript_timed.txt"
+    text = file.read_text(encoding="utf-8")
+    assert text.endswith("\n\n[00:00:00] First sentence.\n")
+
+
+def test_screenshot_results_link_to_their_collages_and_leave_the_title_out(
+    tmp_path,
+) -> None:
+    video = tmp_path / VIDEOS / "TITLE_JpSHyEIZ_bo"
+    page = str(video / "results/TITLE_screenshots_page01.jpg")
+    part = {"path": str(video / "sources/TITLE_screenshots.json"), "collages": [page]}
+
+    picks, collage = entries("video", {"vision": part}, timestamps=False)
+
+    assert isinstance(picks, PicksEntry)
+    assert picks.folder == video / "results"
+    assert picks.label.split() == ["vision", "screenshots.json"]
+    assert collage.label.split() == ["vision", "page01.jpg"]
 
 
 def test_setup_editor_saves_only_the_visible_provider_and_section() -> None:

@@ -4,8 +4,6 @@
 - `videos/` holds reusable results, with per-video paths owned by video_files.
 - `decisions/` holds each `decide` run's answers, named like a record.
 - `tmp/` holds media needed only while a command runs.
-
-Downloads outside this directory share its filename normalization.
 """
 
 from __future__ import annotations
@@ -14,7 +12,6 @@ from collections.abc import Callable, Generator, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime
-import hashlib
 import json
 from pathlib import Path
 import re
@@ -26,7 +23,6 @@ import unicodedata
 from uuid import uuid4
 
 ROOT_NAME = ".youtube-toolkit"
-KEY_HASH_LENGTH = 12
 # A run killed before its cleanup, as by a timeout's SIGTERM, leaves its folder in tmp; no command runs this long, so older folders are such leftovers.
 STALE_TEMPORARY_SECONDS = 24 * 60 * 60
 REPEATED_UNDERSCORES = re.compile(r"_+")
@@ -86,28 +82,33 @@ def decisions_path(label: str) -> Path:
 
 
 def reuse(
-    directory: Path,
-    label: str,
+    path: Path,
     key: dict[str, Any],
     *,
     fresh: bool,
     compute: Callable[[], dict[str, Any]],
 ) -> Cached[dict[str, Any]]:
-    """The data saved in directory as `LABEL-HASH.json` for this exact key, unless it is missing or `fresh`, in which case compute's data is saved there and returned."""
-    path = directory / f"{normalize_filename_component(label)}-{key_hash(key)}.json"
-    if not fresh and path.is_file():
-        return Cached(read_json(path)["data"], True, path)
+    """The data saved at path under this exact key. When there is none, or with `fresh`, compute's data takes its place, so a new model's result replaces the last one's."""
+    if not fresh:
+        saved = saved_data(path, key)
+        if saved is not None:
+            return Cached(saved, True, path)
     data = compute()
-    save_json(
-        path, {"key": key, "saved_at": datetime.now(UTC).isoformat(), "data": data}
-    )
+    save_data(path, key, data)
     return Cached(data, False, path)
 
 
-def key_hash(key: dict[str, Any]) -> str:
-    return hashlib.sha256(json.dumps(key, sort_keys=True).encode()).hexdigest()[
-        :KEY_HASH_LENGTH
-    ]
+def saved_data(path: Path, key: dict[str, Any]) -> dict[str, Any] | None:
+    if not path.is_file():
+        return None
+    saved = read_json(path)
+    return saved["data"] if saved["key"] == key else None
+
+
+def save_data(path: Path, key: dict[str, Any], data: dict[str, Any]) -> None:
+    save_json(
+        path, {"key": key, "saved_at": datetime.now(UTC).isoformat(), "data": data}
+    )
 
 
 def read_json(path: Path) -> dict[str, Any]:

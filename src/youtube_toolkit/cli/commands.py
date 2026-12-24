@@ -8,7 +8,7 @@ from dataclasses import asdict
 from functools import cache, partial
 from pathlib import Path
 import sys
-from typing import Any
+from typing import Any, Literal
 
 from ..artifacts import Cached, decisions_path, save_json, save_text
 from ..config import VISION_SOURCE_HEIGHT, LLMConfig, decision_config, llm_config
@@ -25,7 +25,13 @@ from ..download import (
 )
 from ..execution import collect_concurrently, step
 from ..identity import parse_video_ids, video_url
-from ..markdown import TranscriptLayout, summary_markdown, transcript_markdown
+from ..reading_copies import (
+    TranscriptFormat,
+    summary_page,
+    transcript_copy_path,
+    transcript_layout,
+    transcript_page,
+)
 from ..schemas import TranscriptDocument, VideoMetadata, without_media_tracks
 from ..search import (
     ChunkResult,
@@ -40,7 +46,7 @@ from ..stt import (
 )
 from ..transcript import fetch_transcript
 from ..usage_utils import sum_reported
-from ..video_files import VideoFiles, reading_copy_path
+from ..video_files import VideoFiles, result_path
 from ..youtube import (
     DEFAULT_COMMENT_LIMIT,
     MAX_CONCURRENT_METADATA_FETCHES,
@@ -289,7 +295,7 @@ def _video(
     parts = {
         "transcript": None
         if transcript is None or not args.transcript
-        else _transcript(transcript, timestamps=bool(args.timestamps)),
+        else _transcript(transcript, args.transcript, timestamps=bool(args.timestamps)),
         "summary": summary,
         "vision": vision,
         "download": download,
@@ -301,7 +307,7 @@ def _video(
 
 def _metadata(payload: dict[str, Any]) -> dict[str, Any]:
     metadata = VideoMetadata.from_yt_dlp(payload)
-    path = VideoFiles.for_video(metadata.video_id, metadata.title).metadata
+    path = VideoFiles.for_video(metadata.video_id, metadata.title).source("metadata")
     save_json(path, asdict(metadata))
     return {
         "path": str(path),
@@ -312,22 +318,22 @@ def _metadata(payload: dict[str, Any]) -> dict[str, Any]:
 
 
 def _transcript(
-    transcript: Cached[TranscriptDocument], *, timestamps: bool
+    transcript: Cached[TranscriptDocument],
+    file_format: TranscriptFormat | Literal["json"],
+    *,
+    timestamps: bool,
 ) -> dict[str, Any]:
     document = transcript.value
-    layout: TranscriptLayout = (
-        "timed"
-        if timestamps and document.timed
-        # Without --timestamps, a rewrite takes the article route.
-        else "article"
-        if document.rewrite is not None and not timestamps
-        else "sentences"
-    )
+    if file_format == "json":
+        saved = {"path": str(transcript.path)}
+    else:
+        layout = transcript_layout(document, timestamps=timestamps)
+        saved = _reading_copy(
+            transcript_copy_path(transcript.path, layout, file_format),
+            transcript_page(document, layout, file_format),
+        )
     return {
-        **_reading_copy(
-            reading_copy_path(transcript.path, timed=layout == "timed"),
-            transcript_markdown(document, layout),
-        ),
+        **saved,
         "language": document.language,
         "source": document.source,
         "reused": transcript.reused,
@@ -344,8 +350,8 @@ def _summary(
 ) -> dict[str, Any]:
     return {
         **_reading_copy(
-            reading_copy_path(summary.path),
-            summary_markdown(document.metadata, summary.value, model=model),
+            result_path(summary.path, ".md"),
+            summary_page(document.metadata, summary.value, model=model),
         ),
         "language": language or document.language,
         "reused": summary.reused,
@@ -369,7 +375,7 @@ def _comments(
     video_id: str, query: str, *, limit: int, client: YtDlpClient
 ) -> dict[str, Any]:
     result = search_comments(video_id, query, limit=limit, client=client)
-    path = VideoFiles.for_video(video_id, result["title"]).comments
+    path = VideoFiles.for_video(video_id, result["title"]).source("comments")
     save_json(path, result)
     return {
         "path": str(path),

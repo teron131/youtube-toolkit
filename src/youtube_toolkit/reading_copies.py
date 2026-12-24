@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from itertools import pairwise
+from pathlib import Path
+import re
 from typing import Literal
 
 from .schemas import (
@@ -13,6 +15,7 @@ from .schemas import (
     VideoMetadata,
 )
 from .transcript import split_sentences
+from .video_files import result_path
 
 TRANSCRIPT_SOURCE_LABELS: dict[TranscriptSource, str] = {
     "subtitles": "manual captions",
@@ -22,9 +25,36 @@ TRANSCRIPT_SOURCE_LABELS: dict[TranscriptSource, str] = {
 
 # Timed and sentence layouts insert chapter headings here. An article already contains its own paragraphs and headings.
 type TranscriptLayout = Literal["timed", "sentences", "article"]
+type TranscriptFormat = Literal["md", "txt"]
+
+# Chapter headings, which a saved article carries in its text. `## TITLE` → `TITLE`.
+HEADING_MARK = re.compile(r"^## ", re.MULTILINE)
 
 
-def transcript_markdown(document: TranscriptDocument, layout: TranscriptLayout) -> str:
+def transcript_layout(
+    document: TranscriptDocument, *, timestamps: bool
+) -> TranscriptLayout:
+    if timestamps and document.timed:
+        return "timed"
+    # Without timestamps, a rewrite takes the article route.
+    if document.rewrite is not None and not timestamps:
+        return "article"
+    return "sentences"
+
+
+def transcript_copy_path(
+    source: Path, layout: TranscriptLayout, file_format: TranscriptFormat
+) -> Path:
+    """One original reads with or without times, so its timed copy says so, while a timed rewrite's own name already does. `sources/STEM.json` → `results/STEM.md`, or `results/STEM_timed.txt` for timed plain text."""
+    timed = layout == "timed" and not source.stem.endswith("_timed")
+    return result_path(source, f"{'_timed' if timed else ''}.{file_format}")
+
+
+def transcript_page(
+    document: TranscriptDocument,
+    layout: TranscriptLayout,
+    file_format: TranscriptFormat,
+) -> str:
     fields = [
         *video_fields(document.metadata),
         ("Transcript source", TRANSCRIPT_SOURCE_LABELS[document.source]),
@@ -39,8 +69,9 @@ def transcript_markdown(document: TranscriptDocument, layout: TranscriptLayout) 
         )
     match layout:
         case "timed":
-            # Timed lines are separate paragraphs, since Markdown joins adjacent lines into one.
-            body = _under_chapters(document, document.segments, _timed_line, "\n\n")
+            # Markdown joins adjacent lines into one, so there each timed line is its own paragraph.
+            separator = "\n\n" if file_format == "md" else "\n"
+            body = _under_chapters(document, document.segments, _timed_line, separator)
         case "sentences":
             body = _under_chapters(
                 document,
@@ -50,18 +81,23 @@ def transcript_markdown(document: TranscriptDocument, layout: TranscriptLayout) 
             )
         case "article":
             body = document.text
-    return page_text(video_title(document.metadata), fields, body)
+    title = video_title(document.metadata)
+    match file_format:
+        case "md":
+            return markdown_page(title, fields, body)
+        case "txt":
+            return _plain_page(title, fields, HEADING_MARK.sub("", body))
 
 
-def summary_markdown(metadata: VideoMetadata, summary: str, *, model: str) -> str:
-    return page_text(
+def summary_page(metadata: VideoMetadata, summary: str, *, model: str) -> str:
+    return markdown_page(
         video_title(metadata),
         [*video_fields(metadata), ("Summarized by", model)],
         summary,
     )
 
 
-def page_text(title: str, fields: list[tuple[str, str]], body: str) -> str:
+def markdown_page(title: str, fields: list[tuple[str, str]], body: str) -> str:
     # Two trailing spaces are Markdown's line break, so the facts render one per line without being a list.
     header = "  \n".join(f"{name}: {value}" for name, value in fields)
     return f"# {title}\n\n{header}\n\n{body}\n"
@@ -84,6 +120,11 @@ def video_fields(metadata: VideoMetadata) -> list[tuple[str, str]]:
         fields.append(("Duration", format_timestamp(metadata.duration_seconds)))
     fields.append(("URL", metadata.url))
     return fields
+
+
+def _plain_page(title: str, fields: list[tuple[str, str]], body: str) -> str:
+    header = "\n".join(f"{name}: {value}" for name, value in fields)
+    return f"{title}\n\n{header}\n\n{body}\n"
 
 
 def _under_chapters(

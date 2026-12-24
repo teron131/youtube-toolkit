@@ -13,8 +13,14 @@ from textual.content import Content
 
 from ...artifacts import read_json
 from ...identity import normalize_youtube_url, require_video_id
-from ...markdown import format_timestamp, page_text, video_fields, video_title
+from ...reading_copies import (
+    format_timestamp,
+    markdown_page,
+    video_fields,
+    video_title,
+)
 from ...schemas import VideoMetadata
+from ...video_files import short_name
 
 type JsonPart = Literal["comments", "metadata", "vision"]
 
@@ -36,7 +42,7 @@ class Page:
         body = "\n\n".join(
             f"## {section.heading}\n\n{section.text}" for section in self.sections
         )
-        return page_text(self.title, self.fields, body)
+        return markdown_page(self.title, self.fields, body)
 
     @property
     def content(self) -> Content:
@@ -70,7 +76,7 @@ class CommentsPage:
         body = "\n\n".join(
             f"{comment.likes}\n{comment.text}" for comment in self.comments
         )
-        return page_text(self.title, self.fields, body)
+        return markdown_page(self.title, self.fields, body)
 
     @property
     def header(self) -> Content:
@@ -165,7 +171,7 @@ def _picks_page(picks: dict[str, Any]) -> Page:
 
 def _frame_line(frame: dict[str, Any]) -> str:
     """Only the routes that use a model rank the frames."""
-    line = f"[{format_timestamp(frame['timestamp_seconds'])}] {Path(frame['image_path']).name}"
+    line = f"[{format_timestamp(frame['timestamp_seconds'])}] {short_name(Path(frame['image_path']))}"
     if frame["relevance"] is None:
         return line
     return f"{line}  rank {frame['relevance']['selection_rank']}"

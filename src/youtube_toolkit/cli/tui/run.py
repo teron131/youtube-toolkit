@@ -161,7 +161,13 @@ class RunScreen(Screen[str | None]):
             payload = json.loads(output)
         except json.JSONDecodeError:
             payload = None
-        listed = [] if payload is None else outputs.entries(self.command, payload)
+        listed = (
+            []
+            if payload is None
+            else outputs.entries(
+                self.command, payload, timestamps="--timestamps" in self.arguments
+            )
+        )
         if not listed:
             if self.command == "search" and payload == []:
                 log.write("No videos matched. Go back to adjust the query or filters.")

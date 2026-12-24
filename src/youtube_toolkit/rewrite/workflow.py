@@ -15,6 +15,7 @@ from ..execution import step
 from ..llm import ChatModel
 from ..schemas import TranscriptDocument, TranscriptRewrite, TranscriptSegment
 from ..transcript import split_sentences
+from ..video_files import rewrite_path
 from .article import rewrite_article
 from .requests import request_header
 from .timestamped import rewrite_lines
@@ -44,17 +45,14 @@ def rewrite_transcript(
     if target is None and not refine:
         return original
     entry = reuse(
-        original.path.parent,
-        "_".join(
-            [
-                target or document.language,
-                *(["refined"] if refine else []),
-                "article" if article else "lines",
-            ]
+        rewrite_path(
+            original.path,
+            target or document.language,
+            refined=refine,
+            timed=not article,
         ),
         {
-            "original": original.path.stem,
-            "language": language,
+            "language": target,
             "refine": refine,
             "article": article,
             "model": config.model,

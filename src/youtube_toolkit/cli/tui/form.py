@@ -33,6 +33,8 @@ SWITCH_CHOICES = {
     "stt": ("Captions first", "Speech to text"),
     "timestamps": ("Sentences", "Timecodes"),
 }
+# The results and the Library save a transcript as Markdown or text on request, so a run fetches only its data.
+FIXED_VALUES = {"transcript": "json"}
 LABELS = {
     "video_refs": "URL",
     "vision": "Screenshots",
@@ -249,7 +251,7 @@ class FieldRow(Horizontal):
             case Choice() as widget:
                 return "" if widget.is_blank() else str(widget.value)
             case None:
-                return ""
+                return FIXED_VALUES.get(self.field.name, "")
 
 
 class CommandForm(VerticalScroll, inherit_bindings=False):
@@ -469,7 +471,7 @@ def _value_widget(field: Field) -> Input | Choice | None:
         return Choice(
             [(off, "off"), (on, "on")], value="off", allow_blank=False, compact=True
         )
-    if field.kind == "switch":
+    if field.kind == "switch" or field.name in FIXED_VALUES:
         return None
     if action.choices is not None:
         options = [(str(choice), str(choice)) for choice in action.choices]

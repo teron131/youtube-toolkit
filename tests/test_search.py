@@ -2089,4 +2089,4 @@ def test_semantic_search_embeds_locally_only_without_an_api_key(monkeypatch) -> 
 
 
 def cached_transcript(document: TranscriptDocument) -> Cached[TranscriptDocument]:
-    return Cached(document, False, Path("transcripts/original_never.json"))
+    return Cached(document, False, Path("sources/TITLE_transcript_captions.json"))

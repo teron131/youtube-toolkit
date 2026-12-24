@@ -1,16 +1,17 @@
-"""Save video or audio to one file and supply the quality limits and FFmpeg check shared with frame downloads."""
+"""Save video or audio to one file and supply the quality limits, time allowance and FFmpeg check shared with frame downloads."""
 
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from math import ceil
 from pathlib import Path
 import shutil
 from typing import Any, Literal, NotRequired, TypedDict
 
 from ..ffmpeg_utils import frame_rate, range_fault
 from ..schemas import VideoMetadata, VideoRange
+from ..video_files import VideoFiles, range_labels
 from ..youtube import YtDlpClient, media_streams
-from .ranges import download_timeout, range_stem
 
 type MediaKind = Literal["video", "audio"]
 type DownloadQuality = Literal[
@@ -28,6 +29,8 @@ DOWNLOAD_SIZES: dict[DownloadQuality, tuple[int, int]] = {
     "4320p": (7680, 4320),
 }
 DEFAULT_DOWNLOAD_QUALITY: DownloadQuality = "1080p"
+# Allow twice the playing time for slow streams, with the same ten-minute minimum as vision.
+MIN_DOWNLOAD_TIMEOUT_SECONDS = 10 * 60
 
 
 class MediaDownload(TypedDict):
@@ -51,7 +54,7 @@ def download_media(
 ) -> MediaDownload:
     """Save an optional range in seconds, clamping the end to the video duration.
 
-    The extension identifies the media kind. The name includes the video ID and any range, plus the requested quality cap for video even when the source is smaller.
+    Without `output` it goes in the video's results, named `TITLE_1080p.mp4` or `TITLE_sound.m4a` with any range. The quality is the requested cap even when the source is smaller.
     Change an explicit `output` path when any of these change. Unless `fresh`, an existing file is reused by name, with a stream and duration check for ranges only.
     A failed download can leave .part files that yt-dlp resumes for a whole video and replaces for a range.
     """
@@ -115,9 +118,11 @@ def prepare_media(
     span = VideoRange.resolve(metadata, start, end)
     extension = "m4a" if kind == "audio" else "mp4"
     if output is None:
-        labels = () if kind == "audio" else (quality,)
-        stem = range_stem(metadata, span, *labels)
-        path = Path.cwd() / f"{stem}.{extension}"
+        path = VideoFiles.for_video(metadata.video_id, metadata.title).result(
+            "sound" if kind == "audio" else quality,
+            *range_labels(span),
+            suffix=f".{extension}",
+        )
     else:
         # yt-dlp chooses the container by extension.
         if output.suffix != f".{extension}":
@@ -132,6 +137,10 @@ def prepare_media(
         span.section,
         download_timeout(span),
     )
+
+
+def download_timeout(span: VideoRange) -> int:
+    return max(MIN_DOWNLOAD_TIMEOUT_SECONDS, ceil(2 * span.duration))
 
 
 def _holds_section(

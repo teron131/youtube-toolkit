@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 from concurrent.futures import ThreadPoolExecutor
+import math
 from pathlib import Path
 from uuid import uuid4
 
@@ -20,27 +21,25 @@ TIMESTAMP_FONT = ImageFont.load_default(size=16)
 COLLAGE_WORKERS = 4
 
 
-def page_paths(directory: Path, count: int, *, rows: int, columns: int) -> list[Path]:
-    """All pages of this layout, in presentation order, even when some have yet to be drawn."""
-    offsets = range(0, count, rows * columns)
-    return [directory / f"page{number}.jpg" for number in range(1, len(offsets) + 1)]
+def page_count(frames: int, *, rows: int, columns: int) -> int:
+    return math.ceil(frames / (rows * columns))
 
 
 def render_collages(
     frames: Sequence[DecodedFrame | StoredFrame],
-    directory: Path,
+    pages: list[Path],
     *,
     rows: int,
     columns: int,
     frame_size: tuple[int, int],
     timestamp_annotation: bool,
-) -> list[Path]:
-    """Stored frames load as each page is drawn. Several pages can be in flight at once."""
+) -> None:
+    """Save to `pages`, as many as `page_count` gives. Stored frames load as each page is drawn. Several pages can be in flight at once."""
     frames_per_page = rows * columns
-    directory.mkdir(parents=True, exist_ok=True)
-    pages = page_paths(directory, len(frames), rows=rows, columns=columns)
+    for directory in {page.parent for page in pages}:
+        directory.mkdir(parents=True, exist_ok=True)
 
-    def save_page(page: int) -> Path:
+    def save_page(page: int) -> None:
         offset = page * frames_per_page
         output_path = pages[page]
         collage = render_page(
@@ -61,10 +60,9 @@ def render_collages(
             progressive=True,
         )
         partial.replace(output_path)
-        return output_path
 
     with ThreadPoolExecutor(COLLAGE_WORKERS) as executor:
-        return list(executor.map(save_page, range(len(pages))))
+        list(executor.map(save_page, range(len(pages))))
 
 
 def render_page(

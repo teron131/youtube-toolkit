@@ -27,7 +27,7 @@ from .prompts import (
 )
 from .schemas import TranscriptDocument
 from .transcript import split_sentences
-from .video_files import VideoFiles
+from .video_files import summary_path
 
 HASH_LENGTH = 6
 # A sentence's reference is its one-based number and the start of its text's hash, `NUMBER#HASH`, so a miscounted number does not copy the wrong sentence.
@@ -91,18 +91,15 @@ def summarize_transcript(
 ) -> Cached[str]:
     """Written in the transcript's own language when `language` is None; raises RuntimeError when a request fails or returns no text.
 
-    The summary is saved in the video's `summaries` folder with its gist and outline, and a later call on the same transcript with the same language and model reuses it unless `fresh`.
+    The summary is saved beside the transcript with its gist and outline, and a later call on the same transcript with the same language and model reuses it unless `fresh`.
     """
     document = transcript.value
-    metadata = document.metadata
+    # Naming the transcript's own language asks for the summary already saved under that name.
+    if language == document.language:
+        language = None
     entry = reuse(
-        VideoFiles.for_video(metadata.video_id, metadata.title).summaries,
-        language or document.language,
-        {
-            "transcript": transcript.path.stem,
-            "language": language,
-            "model": config.model,
-        },
+        summary_path(transcript.path, language or document.language),
+        {"language": language, "model": config.model},
         fresh=fresh,
         compute=lambda: _summarize(document, config, language=language),
     )

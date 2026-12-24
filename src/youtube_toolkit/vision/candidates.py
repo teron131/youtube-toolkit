@@ -11,6 +11,7 @@ import numpy as np
 from PIL import Image
 
 from ..execution import step
+from ..video_files import time_label
 from .pixels import (
     BlockStats,
     clarity,
@@ -134,7 +135,10 @@ def collect_candidates(
                 neighbor_change=change,
                 similarity_to_previous=similarity,
             )
-            stored = store_frame(directory, DecodedFrame(timestamp, image, scores))
+            stored = store_frame(
+                directory / f"{time_label(timestamp)}.jpg",
+                DecodedFrame(timestamp, image, scores),
+            )
             candidates.append((stored, thumbnail(gray)))
             recent.append(_Recent(stored, stats, ink))
     candidates.sort(key=lambda candidate: candidate[0].timestamp_seconds)
@@ -158,9 +162,7 @@ def collect_candidates(
     ]
 
 
-def store_frame(directory: Path, frame: DecodedFrame) -> StoredFrame:
-    # Keep milliseconds in a zero-padded field for chronological sorting. 17.5 seconds → frame-000017500.jpg.
-    path = directory / f"frame-{round(frame.timestamp_seconds * 1000):09d}.jpg"
+def store_frame(path: Path, frame: DecodedFrame) -> StoredFrame:
     save_frame(frame.image, path)
     return StoredFrame(frame.timestamp_seconds, path, frame.visual_scores)
 

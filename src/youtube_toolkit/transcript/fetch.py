@@ -27,7 +27,7 @@ from ..stt import (
     transcribe_in_cloud,
     transcribe_locally,
 )
-from ..video_files import VideoFiles
+from ..video_files import CAPTIONS_ONLY, VideoFiles
 from ..youtube import (
     CaptionTranscriptUnavailable,
     YtDlpClient,
@@ -35,6 +35,8 @@ from ..youtube import (
     metadata_has_streams,
 )
 from .names import metadata_names
+
+type SttChoice = Literal["never", "fallback", "always"]
 
 # Ranks manual subtitles only; automatic captions are taken in the video's spoken language, whatever it is.
 SUBTITLE_LANGUAGES = (
@@ -48,6 +50,12 @@ SUBTITLE_LANGUAGES = (
     "zh-CN",
     "zh",
 )
+# What each speech-to-text choice adds to the saved transcript's name.
+STT_LABELS: dict[SttChoice, tuple[str, ...]] = {
+    "fallback": (),
+    "always": ("stt",),
+    "never": (CAPTIONS_ONLY,),
+}
 STT_NOT_SET_UP = "Speech-to-text is not set up; `youtube doctor` names the next step"
 
 
@@ -62,7 +70,7 @@ class TranscriptClient(Protocol):
 def fetch_transcript(
     video_ref: VideoRef,
     *,
-    stt: Literal["never", "fallback", "always"] = "fallback",
+    stt: SttChoice = "fallback",
     client: TranscriptClient | None = None,
     metadata: dict[str, Any] | None = None,
     fresh: bool,
@@ -81,8 +89,9 @@ def fetch_transcript(
         raise ValueError("Supplied metadata does not match requested video")
     video = VideoMetadata.from_yt_dlp(payload)
     entry = reuse(
-        VideoFiles.for_video(video.video_id, video.title).transcripts,
-        f"original_{stt}",
+        VideoFiles.for_video(video.video_id, video.title).source(
+            "transcript", *STT_LABELS[stt]
+        ),
         {"stt": stt, "subtitle_languages": list(SUBTITLE_LANGUAGES)},
         fresh=fresh,
         compute=lambda: asdict(_fetch_document(payload, stt=stt, client=fetcher)),
@@ -93,7 +102,7 @@ def fetch_transcript(
 def _fetch_document(
     metadata: dict[str, Any],
     *,
-    stt: Literal["never", "fallback", "always"],
+    stt: SttChoice,
     client: TranscriptClient,
 ) -> TranscriptDocument:
     if stt == "always":

@@ -1,4 +1,4 @@
-"""List saved results by video, newest first. Search results, channel listings and downloads live outside these video folders."""
+"""List saved results by video, newest first, leaving out downloads. Search results and channel listings are not saved per video."""
 
 from __future__ import annotations
 
@@ -15,20 +15,26 @@ from textual.widgets import Footer, Input, OptionList, Static
 from textual.widgets.option_list import Option
 
 from ...artifacts import read_json
+from ...schemas import TranscriptDocument
 from ...video_files import (
     SavedVideo,
+    ScreenshotFiles,
     VideoFiles,
-    collage_pages,
+    result_path,
     saved_at,
     saved_videos,
+    short_name,
 )
 from .outputs import (
     Entry,
     FileEntry,
     JsonEntry,
     OutputView,
+    PicksEntry,
     VideoEntry,
+    collage_entry,
     entry_label,
+    transcript_entry,
 )
 
 
@@ -133,73 +139,64 @@ class LibraryScreen(Screen[str | None]):
 
 def _transcript_entries(files: VideoFiles) -> list[Entry]:
     entries: list[Entry] = []
-    for path in files.transcript_copies():
-        source, timed = files.reading_copy_source(path)
-        saved = read_json(source)
-        key, data = saved["key"], saved["data"]
-        rewrite = data["rewrite"]
-        names = []
-        if rewrite is None:
-            names.append("original")
+    for path in files.saved_transcripts():
+        saved = read_json(path)
+        document = TranscriptDocument.from_dict(saved["data"])
+        facts = [document.language, document.source.replace("_", " ")]
+        if document.rewrite is not None:
+            facts.append(document.rewrite.model)
+        facts.append(_saved(path))
+        # An original reads with or without times, while a rewrite was made for one of them.
+        if document.rewrite is not None:
+            views = [not saved["key"]["article"]]
         else:
-            if key["refine"]:
-                names.append("refined")
-            if rewrite["translated"]:
-                names.append(f"in {data['language']}")
-        if timed:
-            names.append("with times")
-        facts = [data["language"], data["source"].replace("_", " ")]
-        if rewrite is not None:
-            facts.append(rewrite["model"])
-        # A reading copy is written again by each run that reuses its JSON.
-        facts.append(_saved(source))
-        entries.append(_file_entry("transcript", ", ".join(names), path, facts))
+            views = [False, True] if document.timed else [False]
+        entries += [
+            transcript_entry(path, " · ".join(facts), timestamps=timestamps)
+            for timestamps in views
+        ]
     return entries
 
 
 def _summary_entries(files: VideoFiles) -> list[Entry]:
     entries: list[Entry] = []
-    for path in files.summary_copies():
-        source, _ = files.reading_copy_source(path)
+    for source in files.saved_summaries():
         key = read_json(source)["key"]
         language = key["language"]
         what = "original language" if language is None else f"in {language}"
+        # Dated by its JSON, since each run that reuses that writes the readable file again.
+        facts = f"{key['model']} · {_saved(source)}"
         entries.append(
-            _file_entry("summary", what, path, [key["model"], _saved(source)])
+            FileEntry(entry_label("summary", what), result_path(source, ".md"), facts)
         )
     return entries
 
 
 def _vision_entries(files: VideoFiles) -> list[Entry]:
     entries: list[Entry] = []
-    for path in files.picks():
+    for path in files.saved_screenshots():
         saved = read_json(path)
         data = saved["data"]
-        facts = [f"picked by {data['selection_mode']}", _saved(path)]
+        facts = f"picked by {data['selection_mode']} · {_saved(path)}"
+        pages = ScreenshotFiles(path).pages()
         entries.append(
-            JsonEntry(
+            PicksEntry(
                 entry_label("vision", f"{data['frame_count']} frames"),
                 path,
-                " · ".join(facts),
+                facts,
                 "vision",
+                tuple(pages),
             )
         )
-        entries += [
-            _file_entry("vision", f"{page.parent.name} {page.stem}", page, facts)
-            for page in collage_pages(path)
-        ]
+        entries += [collage_entry(page, facts) for page in pages]
     return entries
 
 
 def _json_entries(files: VideoFiles) -> list[Entry]:
     return [
-        JsonEntry(entry_label(part, path.name), path, _saved(path), part)
+        JsonEntry(entry_label(part, short_name(path)), path, _saved(path), part)
         for part, path in files.documents()
     ]
-
-
-def _file_entry(part: str, what: str, path: Path, facts: list[str]) -> FileEntry:
-    return FileEntry(entry_label(part, what), path, " · ".join(facts))
 
 
 def _saved(path: Path) -> str:

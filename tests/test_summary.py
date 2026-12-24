@@ -97,10 +97,7 @@ def test_outline_copies_the_sound_bites_its_references_find_after_the_gist(
         in user
     )
     assert "GPT Soul costs half as much." in user
-    assert (
-        summary.path.parent
-        == tmp_path / ".youtube-toolkit/videos/JpSHyEIZ_bo/summaries"
-    )
+    assert summary.path == tmp_path / "video/sources/TITLE_summary_stt_zh_TW.json"
     saved = json.loads(summary.path.read_text())["data"]
     assert saved == {
         "gist": "Soul undercuts its rivals.",
@@ -118,8 +115,9 @@ def test_a_summary_with_the_same_settings_is_reused_until_fresh(
     first = summarize_transcript(
         transcript(tmp_path), CONFIG, language=None, fresh=False
     )
+    # The transcript is in English, so naming English asks for the same summary.
     again = summarize_transcript(
-        transcript(tmp_path), CONFIG, language=None, fresh=False
+        transcript(tmp_path), CONFIG, language="en", fresh=False
     )
 
     assert (again.value, again.reused, again.path) == ("Summary.", True, first.path)
@@ -142,10 +140,8 @@ def test_a_reply_cut_before_its_end_saves_no_summary(monkeypatch, tmp_path) -> N
 
     with pytest.raises(RuntimeError, match="cut before its end"):
         summarize_transcript(transcript(tmp_path), CONFIG, language=None, fresh=False)
-    assert not list(tmp_path.rglob("summaries/*"))
+    assert not list(tmp_path.rglob("*_summary_*"))
 
 
 def transcript(tmp_path: Path) -> Cached[TranscriptDocument]:
-    return Cached(
-        DOCUMENT, False, tmp_path / "video/transcripts/original_fallback.json"
-    )
+    return Cached(DOCUMENT, False, tmp_path / "video/sources/TITLE_transcript_stt.json")

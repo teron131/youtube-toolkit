@@ -159,11 +159,11 @@ def test_fetch_transcript_saves_captions_in_the_video_folder(
     assert transcript.value.metadata.video_id == "JpSHyEIZ_bo"
     assert transcript.value.text == "GPT-5.6 model analysis"
     assert not transcript.reused
-    assert transcript.path.parent == (
+    assert transcript.path == (
         tmp_path
-        / ".youtube-toolkit/videos/Frontier_model_4K_discussion_Q_A_JpSHyEIZ_bo/transcripts"
+        / ".youtube-toolkit/videos/Frontier_model_4K_discussion_Q_A_JpSHyEIZ_bo"
+        / "sources/Frontier_model_4K_discussion_Q_A_transcript.json"
     )
-    assert transcript.path.name.startswith("original_fallback-")
     assert (tmp_path / ".youtube-toolkit/.gitignore").read_text() == "*\n"
 
 
@@ -537,8 +537,8 @@ def test_saved_transcripts_are_reused_per_policy_until_fresh(
 
     caption_only = fetch_transcript("JpSHyEIZ_bo", stt="never", fresh=False)
     assert (caption_only.value, caption_only.reused) == (expected, False)
-    assert caption_only.path != first.path
-    assert caption_only.path.name.startswith("original_never-")
+    assert first.path.name == "Example_transcript.json"
+    assert caption_only.path == first.path.with_name("Example_transcript_captions.json")
     assert len(caption_calls) == 2
 
     refetched = fetch_transcript("JpSHyEIZ_bo", fresh=True)

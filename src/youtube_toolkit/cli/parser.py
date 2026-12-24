@@ -20,7 +20,7 @@ from ..config import (
     VISION_RESOLUTIONS,
 )
 from ..download import DEFAULT_DOWNLOAD_QUALITY, DOWNLOAD_SIZES
-from ..identity import is_video_id
+from ..identity import extract_video_id, is_video_id
 from ..search import DEFAULT_CHANNEL_SEARCH_LIMIT, DEFAULT_YOUTUBE_SEARCH_LIMIT
 from ..youtube import DEFAULT_COMMENT_LIMIT, DEFAULT_LAST_VIDEOS, MAX_COMMENT_LIMIT
 from . import commands
@@ -175,6 +175,18 @@ class YoutubeArgumentParser(argparse.ArgumentParser):
             message += "; put it before the options, since one that takes values reads what follows it as its own"
         super().error(message)
 
+    @override
+    def _check_value(self, action: argparse.Action, value: Any) -> None:
+        """An option whose choice may be left out, such as --transcript, takes a video after it for that choice."""
+        try:
+            super()._check_value(action, value)
+        except argparse.ArgumentError as error:
+            if extract_video_id(value) is None:
+                raise
+            raise argparse.ArgumentError(
+                action, self._before_options(error.message)
+            ) from error
+
     def _is_dashed_id(self, argument: str) -> bool:
         """One video ID in 64 starts with a dash; `-transcript` is as long as an ID, but a dash short of an option."""
         return (
@@ -199,10 +211,14 @@ class YoutubeArgumentParser(argparse.ArgumentParser):
             ] or get_close_matches(name, options, n=1, cutoff=SIMILAR_OPTION)
         if similar:
             return f"{message}; did you mean {any_of(similar)}?"
-        if not any(argument.startswith("-") for argument in arguments):
-            for action in self._actions:
-                if not action.option_strings and action.nargs in ("*", "+"):
-                    return f"{message}; give every {action.metavar} together, before the options"
+        if any(argument.startswith("-") for argument in arguments):
+            return message
+        return self._before_options(message)
+
+    def _before_options(self, message: str) -> str:
+        for action in self._actions:
+            if not action.option_strings and action.nargs in ("*", "+"):
+                return f"{message}; give every {action.metavar} together, before the options"
         return message
 
 
@@ -240,7 +256,7 @@ def _add_video_command(subparsers: argparse._SubParsersAction) -> None:
     video_parser = subparsers.add_parser(
         "video",
         help="Fetch a video's metadata, transcript, comments, or screenshots, or download it",
-        description=f"Fetch parts of a video, each with its own flag: --transcript, --summary, --vision, --download, --comments, and --metadata, any mix of them in one call.\n\n{VIDEO_EXAMPLES}\n\nEach part is saved under .youtube-toolkit/videos/TITLE_ID/ in the working directory, a download in the working directory itself, and the output gives its path and a few facts, keyed by part; with no part flag, the output holds the metadata alone. Transcripts, summaries, screenshots, and downloads made earlier with the same options are reused, which `reused` reports. Options for a part require its flag; --stt and --translate also work with --summary, and --start and --end with --vision.",
+        description=f"Fetch parts of a video, each with its own flag: --transcript, --summary, --vision, --download, --comments, and --metadata, any mix of them in one call.\n\n{VIDEO_EXAMPLES}\n\nEverything is saved in the video's own folder, .youtube-toolkit/videos/TITLE_ID/ in the working directory: what people read or send in results/, the JSON it is made from in sources/, and each screenshot alone in frames/, every file named for the video. The output gives each part's path and a few facts, keyed by part; with no part flag, the output holds the metadata alone. Transcripts, summaries, screenshots, and downloads made earlier with the same options are reused, which `reused` reports. Options for a part require its flag; --stt and --translate also work with --summary, and --start and --end with --vision.",
     )
     video_parser.add_argument(
         "video_refs",
@@ -252,8 +268,10 @@ def _add_video_command(subparsers: argparse._SubParsersAction) -> None:
     transcript = video_parser.add_argument_group("transcript")
     transcript.add_argument(
         "--transcript",
-        action="store_true",
-        help="Captions, or speech-to-text when configured and there are none",
+        nargs="?",
+        const="md",
+        choices=("md", "txt", "json"),
+        help="Captions, or speech-to-text when configured and there are none, saved as Markdown; with txt, the same page as plain text, without the Markdown marks; with json, only the data both are made from, each caption line with its start and end in seconds",
     )
     transcript.add_argument(
         "--timestamps",
@@ -320,7 +338,7 @@ def _add_video_command(subparsers: argparse._SubParsersAction) -> None:
     vision.add_argument(
         "--timestamp-annotation",
         action=argparse.BooleanOptionalAction,
-        help="Print each screenshot's time beneath it in the collages (default: on); each screenshot is also saved alone, without its time, at the image_path listed under frames in picks.json",
+        help="Print each screenshot's time beneath it in the collages (default: on); each screenshot is also saved alone, without its time, at the image_path listed under frames in the JSON at vision's path",
     )
     vision.add_argument(
         "--min-similarity",
@@ -344,7 +362,7 @@ def _add_video_command(subparsers: argparse._SubParsersAction) -> None:
         "--keep-work-files",
         action="store_true",
         default=None,
-        help="Keep the downloaded video and the frames it chose from, in a work folder beside picks.json, instead of deleting them after picking",
+        help="Keep the downloaded video and the frames it chose from, in the video's work/ folder, instead of deleting them after picking",
     )
     download = video_parser.add_argument_group("download")
     download.add_argument(
@@ -352,7 +370,7 @@ def _add_video_command(subparsers: argparse._SubParsersAction) -> None:
         nargs="?",
         const="video",
         choices=("video", "audio", "frames", "keyframes"),
-        help="Save to the working directory, under the title, channel, quality, range, and ID: the video with its sound as an mp4; with audio, the sound alone as an m4a; with frames, the JPEGs that --at or --every chooses, named by time; with keyframes, a folder of every keyframe. What is already there for the same request comes back as it is, which `reused` reports",
+        help="Save in the video's own folder, each file named for the title, then quality, range, or time: the video with its sound as an mp4 in results/; with audio, the sound alone as an m4a there; with frames, the JPEGs that --at or --every chooses; with keyframes, a folder of every keyframe, such as keyframes_1080p/. What is already there for the same request comes back as it is, which `reused` reports",
     )
     download.add_argument(
         "--quality",
@@ -364,17 +382,17 @@ def _add_video_command(subparsers: argparse._SubParsersAction) -> None:
         nargs="+",
         action=ExtendValues,
         metavar="TIME",
-        help="With --download frames, save the first frame at or after each TIME, keyframe or not, as its own JPEG named by its time, instead of a folder",
+        help="With --download frames, save the first frame at or after each TIME, keyframe or not, as its own JPEG in results/, named by its time, instead of a folder",
     )
     download.add_argument(
         "--every",
         metavar=f"{EVERY_CHANGE}|TIME",
-        help=f"With --download frames, save a folder of JPEGs named by time, from --start to --end: {EVERY_CHANGE} keeps one frame per visible change, caught finished, which downloads that part of the video; a TIME such as 10 or 0.5 seconds keeps the first frame at or after every such interval, keyframe or not, fetching little more than those frames, and a rerun fetches only the ones missing or no longer full size",
+        help=f"With --download frames, save a folder of JPEGs named by time, such as frames_1080p/ or frames_360p_every10s/, from --start to --end: {EVERY_CHANGE} keeps one frame per visible change, caught finished, which downloads that part of the video; a TIME such as 10 or 0.5 seconds keeps the first frame at or after every such interval, keyframe or not, fetching little more than those frames, and a rerun fetches only the ones missing or no longer full size",
     )
     download.add_argument(
         "--output",
         metavar="PATH",
-        help="With --download video or audio for one video, save to PATH, ending in .mp4 or .m4a as the kind does, instead of under the title in the working directory; a file already there that holds the range comes back as it is, so the name should change with the video, quality, and range",
+        help="With --download video or audio for one video, save to PATH, ending in .mp4 or .m4a as the kind does, instead of in the video's own folder; a file already there that holds the range comes back as it is, so the name should change with the video, quality, and range",
     )
     download.add_argument(
         "--batch",
