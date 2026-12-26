@@ -27,13 +27,14 @@ from textual.widgets import (
 from ...artifacts import ROOT_NAME, read_json, save_text
 from ...identity import video_url
 from ...reading_copies import (
+    TRANSCRIPT_SOURCE_LABELS,
     TranscriptFormat,
     TranscriptLayout,
     transcript_copy_path,
     transcript_layout,
     transcript_page,
 )
-from ...schemas import TranscriptDocument
+from ...schemas import TranscriptDocument, TranscriptSource
 from ...video_files import VIDEOS, short_name
 from . import desktop
 from .comments import CommentList
@@ -49,6 +50,12 @@ IMAGE_SUFFIXES = frozenset({".jpg", ".jpeg", ".png"})
 SNIPPET_LENGTH = 70
 # Align names one space past the longest part, transcript. (`video`, `NAME`) → `video      NAME`.
 PART_COLUMN = 11
+# Shorter than TRANSCRIPT_SOURCE_LABELS, in the words of the form's Source.
+TRANSCRIPT_ENTRY_NAMES: dict[TranscriptSource, str] = {
+    "subtitles": "subtitles",
+    "automatic_captions": "auto captions",
+    "speech-to-text": "speech to text",
+}
 
 
 @dataclass(frozen=True, slots=True)
@@ -420,19 +427,19 @@ def transcript_entry(path: Path, facts: str, *, timestamps: bool) -> TranscriptE
     saved = read_json(path)
     document = TranscriptDocument.from_dict(saved["data"])
     layout = transcript_layout(document, timestamps=timestamps)
-    names = []
+    # One video can have several, so each is named by what tells it apart, short enough for one line of the list.
     if document.rewrite is None:
-        names.append("original")
+        name = TRANSCRIPT_ENTRY_NAMES[document.source]
+    elif document.rewrite.translated:
+        name = "refined translation" if saved["key"]["refine"] else "translation"
     else:
-        if saved["key"]["refine"]:
-            names.append("refined")
-        if document.rewrite.translated:
-            names.append(f"in {document.language}")
+        name = "refined"
+    # Speech whose language nobody reported is saved under its source's name instead.
+    if document.language != document.source:
+        name = f"{name} in {document.language}"
     if layout == "timed":
-        names.append("with times")
-    return TranscriptEntry(
-        entry_label("transcript", ", ".join(names)), path, facts, layout
-    )
+        name = f"{name}, timed"
+    return TranscriptEntry(entry_label("transcript", name), path, facts, layout)
 
 
 def warnings(payload: Any) -> list[str]:
@@ -508,7 +515,11 @@ def _part_entries(name: str, part: Any, *, timestamps: bool) -> list[Entry]:
         return [_file_entry(name, item["path"]) for item in part]
     if name == "transcript":
         return [
-            transcript_entry(Path(part["path"]), _facts(part), timestamps=timestamps)
+            transcript_entry(
+                Path(part["path"]),
+                _facts({**part, "source": TRANSCRIPT_SOURCE_LABELS[part["source"]]}),
+                timestamps=timestamps,
+            )
         ]
     if name not in ("comments", "metadata", "vision"):
         return [_file_entry(name, part["path"], _facts(part))]
@@ -528,10 +539,12 @@ def _file_entry(name: str, path: str, facts: str = "") -> FileEntry:
 
 
 def _facts(part: dict[str, Any]) -> str:
+    # Links, warnings, and the details page show these.
+    shown_elsewhere = ("path", "collages", "warnings", "captions")
     facts = []
     for key, value in part.items():
         name = key.replace("_", " ")
-        if key in ("path", "collages", "warnings") or value is None or value is False:
+        if key in shown_elsewhere or value is None or value is False:
             continue
         if value is True:
             facts.append(name)

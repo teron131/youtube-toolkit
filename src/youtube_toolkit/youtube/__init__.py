@@ -2,8 +2,11 @@
 
 from .captions import (
     CaptionTranscriptUnavailable,
+    caption_languages,
     extract_sponsorblock_intervals,
     fetch_caption_transcript,
+    list_languages,
+    select_caption_track,
 )
 from .channels import (
     DEFAULT_LAST_VIDEOS,
@@ -33,12 +36,15 @@ __all__ = [
     "PieceStream",
     "UnreadableStream",
     "YtDlpClient",
+    "caption_languages",
     "cutoff_date_for_days",
     "extract_sponsorblock_intervals",
     "fetch_caption_transcript",
     "fetch_channel_videos",
+    "list_languages",
     "lookup_warning",
     "media_streams",
     "metadata_has_streams",
     "search_comments",
+    "select_caption_track",
 ]

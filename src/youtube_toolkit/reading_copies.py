@@ -18,7 +18,7 @@ from .transcript import split_sentences
 from .video_files import result_path
 
 TRANSCRIPT_SOURCE_LABELS: dict[TranscriptSource, str] = {
-    "subtitles": "manual captions",
+    "subtitles": "subtitles",
     "automatic_captions": "automatic captions",
     "speech-to-text": "speech-to-text",
 }

@@ -29,16 +29,24 @@ from ..options import (
 
 type FieldKind = Literal["switch", "switch_value", "value", "list"]
 OUTPUTS = ("transcript", "summary", "vision", "download", "comments", "metadata")
+# Each label with the flag it sends, none for what happens without one.
 SWITCH_CHOICES = {
-    "stt": ("Captions first", "Speech to text"),
-    "timestamps": ("Sentences", "Timecodes"),
+    "stt": (
+        ("Auto captions first", ""),
+        ("Subtitles first", "--no-auto-captions"),
+        ("Speech to text", "--stt"),
+    ),
+    "timestamps": (("Sentences", ""), ("Timecodes", "--timestamps")),
 }
+# Options without a row of their own, each with the row whose choices set it.
+SET_BY = {"auto_captions": "stt"}
 # The results and the Library save a transcript as Markdown or text on request, so a run fetches only its data.
 FIXED_VALUES = {"transcript": "json"}
 LABELS = {
     "video_refs": "URL",
     "vision": "Screenshots",
     "stt": "Source",
+    "captions": "Caption language",
     "translate": "Translate to",
     "timestamp_annotation": "Hide timestamps",
     "fresh": "Fetch again",
@@ -61,8 +69,9 @@ PLACEHOLDERS = {
     "queries": "Search YouTube",
     "channel_ref": "@handle, channel URL or ID",
     "channels": "All channels",
+    "captions": "English if available, or zh, Chinese, …",
     "translate": "English",
-    "summary": "Original language",
+    "summary": "Transcript's language",
     "comments": "All comments or filter by text",
     "days": "Optional",
     "semantic": "Off",
@@ -229,7 +238,9 @@ class FieldRow(Horizontal):
         match self.field.kind:
             case "switch":
                 assert flag is not None
-                return [] if value == "off" else [flag]
+                if self.entry is None:
+                    return [flag]
+                return [value] if value else []
             case "switch_value":
                 assert flag is not None
                 return (
@@ -274,9 +285,11 @@ class CommandForm(VerticalScroll, inherit_bindings=False):
         self._parser = parser
         self._parser.exit_on_error = False
         video = command == "video"
+        self._fields = list(_fields(parser, video=video))
         self._rows = {
             field.name: FieldRow(field, output=video and field.name in OUTPUTS)
-            for field in _fields(parser, video=video)
+            for field in self._fields
+            if field.name not in SET_BY
         }
         self._shared = {
             options[0]: Static(classes="shared")
@@ -284,19 +297,21 @@ class CommandForm(VerticalScroll, inherit_bindings=False):
             if video and len(parents) > 1 and len(options) > 1
         }
 
-    def focused_field(self, focused: Widget | None) -> Field | None:
+    def focused_fields(self, focused: Widget | None) -> list[Field]:
+        """Every option the focused row sets, none outside a row."""
         if focused is None:
-            return None
+            return []
         if isinstance(focused, Button) and focused.name in self._rows:
-            return self._rows[focused.name].field
-        return next(
-            (
-                node.field
-                for node in focused.ancestors_with_self
-                if isinstance(node, FieldRow)
-            ),
-            None,
-        )
+            return [self._rows[focused.name].field]
+        for node in focused.ancestors_with_self:
+            if isinstance(node, FieldRow):
+                name = node.field.name
+                return [
+                    field
+                    for field in self._fields
+                    if name in (field.name, SET_BY.get(field.name))
+                ]
+        return []
 
     @property
     def details_only(self) -> bool:
@@ -451,6 +466,9 @@ class CommandForm(VerticalScroll, inherit_bindings=False):
                 row.display = field.matches_output(selected)
             if row.checkbox is not None and row.entry is not None:
                 row.entry.disabled = not row.checkbox.value
+        # Speech to text does without captions, so there are none to choose.
+        if self._rows["stt"].value() == "--stt":
+            self._rows["captions"].display = False
         for name, heading in self._shared.items():
             active = [
                 self._rows[part].field.label
@@ -467,9 +485,8 @@ class CommandForm(VerticalScroll, inherit_bindings=False):
 def _value_widget(field: Field) -> Input | Choice | None:
     action = field.action
     if action.dest in SWITCH_CHOICES:
-        off, on = SWITCH_CHOICES[action.dest]
         return Choice(
-            [(off, "off"), (on, "on")], value="off", allow_blank=False, compact=True
+            SWITCH_CHOICES[action.dest], value="", allow_blank=False, compact=True
         )
     if field.kind == "switch" or field.name in FIXED_VALUES:
         return None

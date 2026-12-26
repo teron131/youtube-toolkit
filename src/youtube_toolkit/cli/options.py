@@ -24,7 +24,7 @@ VISION_OPTIONS = {
 }
 PART_OPTIONS = {
     ("transcript",): ("timestamps", "refine"),
-    ("transcript", "summary"): ("stt", "translate"),
+    ("transcript", "summary"): ("stt", "captions", "auto_captions", "translate"),
     ("vision",): tuple(VISION_OPTIONS),
     ("download",): ("quality", "at", "every", "output", "batch"),
     ("download", "vision"): ("start", "end"),
@@ -61,6 +61,10 @@ def check_video_options(args: argparse.Namespace) -> VideoTimes:
             if getattr(args, option) is not None:
                 flags = any_of([f"--{part}" for part in parts])
                 raise ValueError(f"--{option.replace('_', '-')} requires {flags}")
+    if args.stt and (args.captions is not None or args.auto_captions is not None):
+        raise ValueError(
+            "--stt transcribes the sound, so it cannot take --captions or --no-auto-captions"
+        )
     for option, kinds in DOWNLOAD_KIND_OPTIONS.items():
         if getattr(args, option) is not None and args.download not in kinds:
             raise ValueError(

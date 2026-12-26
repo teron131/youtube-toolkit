@@ -141,7 +141,7 @@ def hydrate_candidates(
         return (
             metadata
             if resolved.request.mode == "semantic"
-            else without_media_tracks(metadata)
+            else without_media_tracks(metadata, keep_captions=False)
         )
 
     hydrated: list[dict[str, Any]] = []

@@ -52,6 +52,7 @@ from ..youtube import (
     MAX_CONCURRENT_METADATA_FETCHES,
     ChannelOptions,
     YtDlpClient,
+    caption_languages,
     fetch_channel_videos,
     search_comments,
 )
@@ -106,7 +107,9 @@ def video(args: argparse.Namespace) -> dict[str, Any] | list[dict[str, Any]]:
 
     def look_up(video_id: str) -> dict[str, Any]:
         metadata = client.metadata(video_id, streams=streams)
-        return metadata if _needs_tracks(args) else without_media_tracks(metadata)
+        if _needs_tracks(args):
+            return metadata
+        return without_media_tracks(metadata, keep_captions=True)
 
     build_parts = partial(_video, args=args, times=times, llm=llm, client=client)
     if len(video_ids) == 1:
@@ -186,6 +189,8 @@ def _video(
         transcript = fetch_transcript(
             video_id,
             stt="always" if args.stt else "fallback",
+            captions=args.captions,
+            auto_captions=args.auto_captions is not False,
             client=client,
             metadata=video_payload,
             fresh=fresh,
@@ -308,12 +313,14 @@ def _video(
 def _metadata(payload: dict[str, Any]) -> dict[str, Any]:
     metadata = VideoMetadata.from_yt_dlp(payload)
     path = VideoFiles.for_video(metadata.video_id, metadata.title).source("metadata")
-    save_json(path, asdict(metadata))
+    captions = caption_languages(payload)
+    save_json(path, {**asdict(metadata), "captions": captions})
     return {
         "path": str(path),
         "title": metadata.title,
         "channel": metadata.channel,
         "duration_seconds": metadata.duration_seconds,
+        "captions": captions,
     }
 
 

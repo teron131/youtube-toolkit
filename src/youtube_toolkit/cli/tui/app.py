@@ -213,8 +213,10 @@ class CommandsScreen(Screen[None]):
         form = self._active_form()
         if form is None:
             return
-        field = form.focused_field(self.focused)
-        text = _help(field) if field else Text(form.help_text())
+        fields = form.focused_fields(self.focused)
+        text = (
+            Text("\n\n").join(map(_help, fields)) if fields else Text(form.help_text())
+        )
         self.app.push_screen(HelpScreen(text))
 
     @on(Button.Pressed, "#run")

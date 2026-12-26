@@ -14,18 +14,14 @@ from .identity import extract_channel_identity, is_video_id, video_url
 TranscriptSource = Literal["subtitles", "automatic_captions", "speech-to-text"]
 
 
-def without_media_tracks(metadata: dict[str, Any]) -> dict[str, Any]:
+def without_media_tracks(
+    metadata: dict[str, Any], *, keep_captions: bool
+) -> dict[str, Any]:
     """Return a shallow copy for metadata-only consumers after recording the full lookup. Downloads and transcript selection need the original."""
-    details = metadata.copy()
-    for name in (
-        "formats",
-        "requested_formats",
-        "requested_downloads",
-        "automatic_captions",
-        "subtitles",
-    ):
-        details.pop(name, None)
-    return details
+    dropped = {"formats", "requested_formats", "requested_downloads"}
+    if not keep_captions:
+        dropped |= {"automatic_captions", "subtitles"}
+    return {name: value for name, value in metadata.items() if name not in dropped}
 
 
 @dataclass(frozen=True, slots=True)

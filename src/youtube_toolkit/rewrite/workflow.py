@@ -106,5 +106,5 @@ def _rewrite_untimed_speech(
 
 
 def _base_language(language: str) -> str:
-    """The primary subtag, so en-US and en-orig both read as en and zh-Hant matches zh-TW."""
+    """The primary subtag, so en-US matches en and zh-Hant matches zh-TW."""
     return language.split("-")[0].lower()

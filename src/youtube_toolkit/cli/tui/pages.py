@@ -14,6 +14,7 @@ from textual.content import Content
 from ...artifacts import read_json
 from ...identity import normalize_youtube_url, require_video_id
 from ...reading_copies import (
+    TRANSCRIPT_SOURCE_LABELS,
     format_timestamp,
     markdown_page,
     video_fields,
@@ -21,6 +22,7 @@ from ...reading_copies import (
 )
 from ...schemas import VideoMetadata
 from ...video_files import short_name
+from ...youtube import list_languages
 
 type JsonPart = Literal["comments", "metadata", "vision"]
 
@@ -124,8 +126,18 @@ def _comments_page(saved: dict[str, Any]) -> CommentsPage:
 
 
 def _metadata_page(saved: dict[str, Any]) -> Page:
+    # Saved without them by toolkit 0.47.0 and earlier.
+    captions = saved.pop("captions", None)
     video = VideoMetadata.from_dict(saved)
     fields = video_fields(video)
+    if captions is not None:
+        fields += [
+            (
+                TRANSCRIPT_SOURCE_LABELS[source].capitalize(),
+                list_languages(languages) or "none",
+            )
+            for source, languages in captions.items()
+        ]
     if video.view_count is not None:
         fields.append(("Views", f"{video.view_count:,}"))
     if video.like_count is not None:

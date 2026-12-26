@@ -256,7 +256,7 @@ def _add_video_command(subparsers: argparse._SubParsersAction) -> None:
     video_parser = subparsers.add_parser(
         "video",
         help="Fetch a video's metadata, transcript, comments, or screenshots, or download it",
-        description=f"Fetch parts of a video, each with its own flag: --transcript, --summary, --vision, --download, --comments, and --metadata, any mix of them in one call.\n\n{VIDEO_EXAMPLES}\n\nEverything is saved in the video's own folder, .youtube-toolkit/videos/TITLE_ID/ in the working directory: what people read or send in results/, the JSON it is made from in sources/, and each screenshot alone in frames/, every file named for the video. The output gives each part's path and a few facts, keyed by part; with no part flag, the output holds the metadata alone. Transcripts, summaries, screenshots, and downloads made earlier with the same options are reused, which `reused` reports. Options for a part require its flag; --stt and --translate also work with --summary, and --start and --end with --vision.",
+        description=f"Fetch parts of a video, each with its own flag: --transcript, --summary, --vision, --download, --comments, and --metadata, any mix of them in one call.\n\n{VIDEO_EXAMPLES}\n\nEverything is saved in the video's own folder, .youtube-toolkit/videos/TITLE_ID/ in the working directory: what people read or send in results/, the JSON it is made from in sources/, and each screenshot alone in frames/, every file named for the video. The output gives each part's path and a few facts, keyed by part; with no part flag, the output holds the metadata alone. Transcripts, summaries, screenshots, and downloads made earlier with the same options are reused, which `reused` reports. Options for a part require its flag; --stt, --captions, --no-auto-captions, and --translate also work with --summary, and --start and --end with --vision.",
     )
     video_parser.add_argument(
         "video_refs",
@@ -284,6 +284,16 @@ def _add_video_command(subparsers: argparse._SubParsersAction) -> None:
         action="store_true",
         default=None,
         help="Transcribe the audio with speech-to-text even when captions exist",
+    )
+    transcript.add_argument(
+        "--captions",
+        metavar="LANGUAGE",
+        help="Take the captions in LANGUAGE, a code or English name in any case, such as zh, zh-TW, or Chinese, instead of the default, which is English when the video has it and otherwise the language spoken; when the video has none in it, the error lists the languages it has, as --metadata does",
+    )
+    transcript.add_argument(
+        "--auto-captions",
+        action=argparse.BooleanOptionalAction,
+        help="Take YouTube's automatic captions before the uploader's subtitles in the same language (default: on); --no-auto-captions takes the subtitles first",
     )
     transcript.add_argument(
         "--refine",
@@ -429,7 +439,7 @@ def _add_video_command(subparsers: argparse._SubParsersAction) -> None:
     metadata.add_argument(
         "--metadata",
         action="store_true",
-        help="Video facts, including the description and chapters",
+        help="Video facts, including the description, chapters, and caption languages",
     )
     video_parser.add_argument(
         "--fresh",

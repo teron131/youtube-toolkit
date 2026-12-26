@@ -118,7 +118,7 @@ def test_local_selection_reports_its_reason_and_lays_saved_picks_out_again(
         def download_transcription_audio(self, _metadata, _directory):
             pytest.fail("no speech-to-text route is configured here")
 
-    def transcript(metadata, *, languages):
+    def transcript(metadata, *, languages, chosen, auto_first):
         transcript_calls.append(metadata)
         raise CaptionTranscriptUnavailable("No captions")
 
@@ -1158,7 +1158,7 @@ def test_missing_captions_fall_back_to_speech_to_text_for_ranking(
         downloaded.append(audio)
         return audio
 
-    def no_captions(_metadata, *, languages):
+    def no_captions(_metadata, *, languages, chosen, auto_first):
         raise CaptionTranscriptUnavailable("No captions")
 
     segments = [

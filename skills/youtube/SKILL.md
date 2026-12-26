@@ -17,8 +17,8 @@ Every command and flag; an option nested inside a flag's brackets needs that fla
 
 ```text
 youtube video URL_OR_ID ...
-        [--transcript [md|txt|json] [--timestamps] [--refine] [--stt] [--translate [LANGUAGE]]]
-        [--summary [LANGUAGE] [--stt] [--translate [LANGUAGE]]]
+        [--transcript [md|txt|json] [--timestamps] [--refine] [--stt | [--captions LANGUAGE] [--no-auto-captions]] [--translate [LANGUAGE]]]
+        [--summary [LANGUAGE] [--stt | [--captions LANGUAGE] [--no-auto-captions]] [--translate [LANGUAGE]]]
         [--vision [--max-frames N] [--rows N] [--columns N] [--resolution 360p|540p|720p] [--no-timestamp-annotation] [--min-gap SECONDS] [--min-similarity COSINE] [--local-models-only] [--keep-work-files] [--start TIME] [--end TIME]]
         [--download [video|audio|frames|keyframes] [--quality 360p|480p|720p|1080p|1440p|2160p|4320p] [--at TIME ... | --every change|TIME] [--start TIME] [--end TIME] [--output PATH]]
         [--comments [QUERY] [--comment-limit N]]
@@ -52,7 +52,7 @@ youtube video "URL_OR_ID, URL_OR_ID" --metadata
 | --- | --- | --- | --- |
 | `URL_OR_ID ...` | Required |  | One video or more, each an 11-character ID or any YouTube URL, as separate arguments or in one string apart by spaces, commas, or lines; `--at` and `--in-channels` take theirs the same ways. Put them first, since an option that takes values, such as `--at` or `--translate`, reads what follows it as its own. |
 
-`video` saves the parts its flags name in each video's own folder, `.youtube-toolkit/videos/TITLE_ID/`, with files to read or send in `results/`, the JSON they are made from in `sources/`, and each screenshot alone in `frames/`, all named for the video, and prints each file's `path` with a few facts, keyed as `transcript`, `summary`, `vision`, `download`, `comments`, and `metadata`, or the metadata alone without flags; combine flags to get several parts from one call. The output stays short however long the content, so check `characters` and read a long file in pieces with `sed`, `grep`, or `jq` rather than all at once. Transcripts, rewrites, summaries, and screenshot picks made earlier with the same options come back at once and free, with `reused: true`; `--fresh` makes every part of the call afresh, and what it makes takes the old result's place. Options for a part, such as `--timestamps`, require its flag; `--stt` and `--translate` also work with `--summary`, and `--start` and `--end` with `--vision`.
+`video` saves the parts its flags name in each video's own folder, `.youtube-toolkit/videos/TITLE_ID/`, with files to read or send in `results/`, the JSON they are made from in `sources/`, and each screenshot alone in `frames/`, all named for the video, and prints each file's `path` with a few facts, keyed as `transcript`, `summary`, `vision`, `download`, `comments`, and `metadata`, or the metadata alone without flags; combine flags to get several parts from one call. The output stays short however long the content, so check `characters` and read a long file in pieces with `sed`, `grep`, or `jq` rather than all at once. Transcripts, rewrites, summaries, and screenshot picks made earlier with the same options come back at once and free, with `reused: true`; `--fresh` makes every part of the call afresh, and what it makes takes the old result's place. Options for a part, such as `--timestamps`, require its flag; `--stt`, `--captions`, `--no-auto-captions`, and `--translate` also work with `--summary`, and `--start` and `--end` with `--vision`.
 
 One video prints an object; several print a list, in the order given and without repeats:
 
@@ -74,11 +74,15 @@ youtube video URL_OR_ID --transcript --timestamps
 
 | Option | Required | Default | What it does |
 | --- | --- | --- | --- |
-| `--transcript [md\|txt\|json]` | Optional | Off; `md` when the format is left out | Saves the transcript as Markdown, the video's facts over one sentence per line under `##` chapter titles when the video has them, and gives its `path`, `characters`, `language`, and `source`. `txt` saves the same page as plain text without Markdown marks, for when the user wants a text file, and `json` gives only the data both are made from, with each caption line's `start_seconds`, `end_seconds`, and `text` under `.data.segments`. It prefers manual subtitles, then automatic captions, never machine translations, and falls back to speech-to-text, when configured, if there are none. A speech-to-text transcript that ends over a minute before the video says so under `warnings`, and so does its summary. |
+| `--transcript [md\|txt\|json]` | Optional | Off; `md` when the format is left out | Saves the transcript as Markdown, the video's facts over one sentence per line under `##` chapter titles when the video has them, and gives its `path`, `characters`, `language`, and `source`. `txt` saves the same page as plain text without Markdown marks, for when the user wants a text file, and `json` gives only the data both are made from, with each caption line's `start_seconds`, `end_seconds`, and `text` under `.data.segments`. It takes English captions when the video has them, even from an English dub, and otherwise those in the language spoken. In either language, YouTube's automatic captions come before the uploader's subtitles, and its machine-translated captions are never used. A video with no captions falls back to speech-to-text, when configured. A speech-to-text transcript that ends over a minute before the video says so under `warnings`, and so does its summary. |
 | `--timestamps` | Optional | Off: one sentence per line | Starts each caption line with its time, such as `[00:01:15]`. |
-| `--stt` | Optional | Off: captions first | Transcribes the audio even when captions exist, for when the captions are poor; it takes longer and fails if speech-to-text is not set up. |
+| `--stt` | Optional | Off: captions when there are any | Transcribes the sound instead of taking captions, which takes longer and fails if speech-to-text is not set up. It goes without the two caption options below. |
+| `--captions LANGUAGE` | Optional | Off: English, else the language spoken | Takes the captions in LANGUAGE, a code or English name in any case, such as `zh`, `zh-TW`, or `Chinese`, or its closest variant. When the video has none in it, the command fails without trying speech-to-text, and the error lists the languages the video has. |
+| `--no-auto-captions` | Optional | Off: automatic captions first | Takes the uploader's subtitles before the automatic captions in the same language. |
 | `--refine` | Optional | Off | Cleans up recognition errors and filler words. |
 | `--translate [LANGUAGE]` | Optional | Off; English when LANGUAGE is left out | Returns the transcript in LANGUAGE, written any way the model understands, such as `zh-TW` or `Japanese`. A transcript whose language code matches comes back unchanged unless `--refine` is also given. |
+
+The default gives English whenever the video has it and suits most requests; `language` and `source` in the output say which captions came back. For the speaker's own words in a video that is not in English, name the language, as in `--captions Spanish`. When the user wants another language, try `--captions Chinese` before `--translate Chinese`: it is free and takes a translation the video already has, from the uploader's subtitles or from the automatic captions of a dubbed audio track, while `--translate` pays an LLM to write one. Try it without looking the languages up first, since the error lists them. When names or terms in the automatic captions look wrong, `--no-auto-captions` gives the uploader's subtitles if there are any, and `--stt` transcribes the sound afresh.
 
 `--refine` and `--translate` work line by line on the captions' own timestamps with `--timestamps`, otherwise as paragraphs of complete sentences under the video's chapter titles. Use them when the user wants the full text to read or in another language, since reading a transcript to answer a question needs neither.
 
@@ -92,7 +96,7 @@ youtube video URL_OR_ID --summary en
 | Option | Required | Default | What it does |
 | --- | --- | --- | --- |
 | `--summary [LANGUAGE]` | Optional | Off; the `--translate` language, else the transcript's own, when LANGUAGE is left out | Saves a Markdown summary of the whole transcript, written by the LLM set up with `youtube setup --llm`, in LANGUAGE written any way the model understands, and gives its `path` and `characters`. |
-| `--stt` | Optional | Off: captions first | Summarizes the speech-to-text transcript instead of the captions. |
+| `--stt`, `--captions LANGUAGE`, `--no-auto-captions` | Optional | Off | Choose the transcript the summary is made from, as they do for `--transcript`. |
 | `--translate [LANGUAGE]` | Optional | Off; English when LANGUAGE is left out | Sets the summary's language when `--summary` names none. |
 
 It fetches the transcript without giving it unless `--transcript` is also given. Use it when the user wants a video summarized, especially a long one; a summary leaves details out, so answer specific questions from the transcript. It only condenses one video, so analysis and comparisons across videos are yours.
@@ -181,7 +185,7 @@ jq '.most_replayed | map(select(.start_seconds > 60)) | sort_by(-.intensity) | .
 
 | Option | Required | Default | What it does |
 | --- | --- | --- | --- |
-| `--metadata` | Optional | Off, but on when no other part is asked for | Saves the video's facts, including the description, `tags`, `chapters`, the largest picture as `width`, `height`, and `fps`, and the `most_replayed` spans. |
+| `--metadata` | Optional | Off, but on when no other part is asked for | Saves the video's facts, including the description, `tags`, `chapters`, the largest picture as `width`, `height`, and `fps`, the `most_replayed` spans, and the languages of the `captions`, each code with its name, which the output shows too. |
 
 The `most_replayed` spans cover the whole video, each with an `intensity` of up to 1, and are empty when the video has too few views. They show where viewers went back, which is where to scan first; skip the opening, which every viewer plays.
 

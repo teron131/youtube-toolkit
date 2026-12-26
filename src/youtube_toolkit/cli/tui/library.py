@@ -15,6 +15,7 @@ from textual.widgets import Footer, Input, OptionList, Static
 from textual.widgets.option_list import Option
 
 from ...artifacts import read_json
+from ...reading_copies import TRANSCRIPT_SOURCE_LABELS
 from ...schemas import TranscriptDocument
 from ...video_files import (
     SavedVideo,
@@ -142,7 +143,7 @@ def _transcript_entries(files: VideoFiles) -> list[Entry]:
     for path in files.saved_transcripts():
         saved = read_json(path)
         document = TranscriptDocument.from_dict(saved["data"])
-        facts = [document.language, document.source.replace("_", " ")]
+        facts = [document.language, TRANSCRIPT_SOURCE_LABELS[document.source]]
         if document.rewrite is not None:
             facts.append(document.rewrite.model)
         facts.append(_saved(path))
@@ -163,7 +164,7 @@ def _summary_entries(files: VideoFiles) -> list[Entry]:
     for source in files.saved_summaries():
         key = read_json(source)["key"]
         language = key["language"]
-        what = "original language" if language is None else f"in {language}"
+        what = "transcript's language" if language is None else f"in {language}"
         # Dated by its JSON, since each run that reuses that writes the readable file again.
         facts = f"{key['model']} · {_saved(source)}"
         entries.append(

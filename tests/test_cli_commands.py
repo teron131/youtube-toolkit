@@ -25,6 +25,7 @@ from youtube_toolkit.cli.parser import build_parser
 from youtube_toolkit.cli.tui.app import ToolkitApp
 from youtube_toolkit.cli.tui.library import LibraryScreen
 from youtube_toolkit.cli.tui.outputs import PicksEntry, entries
+from youtube_toolkit.cli.tui.pages import read_page
 from youtube_toolkit.download import frames as frame_downloads, media
 from youtube_toolkit.schemas import (
     TranscriptDocument,
@@ -48,6 +49,14 @@ def working_directory(monkeypatch, tmp_path) -> None:
 def saved_part(capsys, part: str) -> dict[str, Any]:
     path = Path(json.loads(capsys.readouterr().out)[part]["path"])
     return json.loads(path.read_text(encoding="utf-8"))
+
+
+def caption_track(name: str) -> dict[str, str]:
+    return {
+        "ext": "json3",
+        "name": name,
+        "url": "https://www.youtube.com/api/timedtext",
+    }
 
 
 def test_parser_normalizes_string_arguments_before_handlers() -> None:
@@ -113,6 +122,11 @@ def test_video_command_saves_metadata_alone_without_part_flags(
                     {"title": "Demo", "start_time": 60},
                 ],
                 "formats": [{"format_id": "provider-internal"}],
+                "subtitles": {"zh": [caption_track("Chinese")]},
+                "automatic_captions": {
+                    "en-orig": [caption_track("English (Original)")],
+                    "en": [caption_track("English")],
+                },
                 "width": 2560,
                 "height": 1440,
                 "fps": 60,
@@ -124,12 +138,14 @@ def test_video_command_saves_metadata_alone_without_part_flags(
 
     assert main(["video", "JpSHyEIZ_bo"]) == 0
     path = tmp_path / VIDEOS / "Example_JpSHyEIZ_bo/sources/Example_metadata.json"
+    captions = {"subtitles": {"zh": "Chinese"}, "automatic_captions": {"en": "English"}}
     assert json.loads(capsys.readouterr().out) == {
         "metadata": {
             "path": str(path),
             "title": "Example",
             "channel": "Example Channel",
             "duration_seconds": 125.5,
+            "captions": captions,
         }
     }
     assert json.loads(path.read_text(encoding="utf-8")) == {
@@ -154,7 +170,11 @@ def test_video_command_saves_metadata_alone_without_part_flags(
             {"title": "Demo", "start_seconds": 60.0, "end_seconds": None},
         ],
         "most_replayed": [{"start_seconds": 0.0, "end_seconds": 1.2, "intensity": 1.0}],
+        "captions": captions,
     }
+    page = read_page("metadata", path)
+    assert ("Subtitles", "Chinese [zh]") in page.fields
+    assert ("Automatic captions", "English [en]") in page.fields
 
 
 def test_several_videos_come_back_as_a_list_and_one_that_fails_leaves_the_others(
@@ -547,7 +567,7 @@ def test_video_transcript_saves_a_reading_copy_and_reuses_the_fetch(
     )
     caption_fetches = []
 
-    def fetch_captions(metadata, *, languages):
+    def fetch_captions(metadata, *, languages, chosen, auto_first):
         caption_fetches.append(metadata)
         return document
 
@@ -561,7 +581,7 @@ def test_video_transcript_saves_a_reading_copy_and_reuses_the_fetch(
         "Published: 2026-07-16  \n"
         "Duration: 01:23:45  \n"
         "URL: https://www.youtube.com/watch?v=JpSHyEIZ_bo  \n"
-        "Transcript source: manual captions\n"
+        "Transcript source: subtitles\n"
     )
 
     assert main(["video", "JpSHyEIZ_bo", "--transcript", "json"]) == 0
@@ -762,7 +782,9 @@ def test_video_parts_share_one_metadata_fetch_and_each_save_a_file(
     received = []
     policies = []
 
-    def fetch_transcript(_video_ref, *, stt, client, metadata, fresh):
+    def fetch_transcript(
+        _video_ref, *, stt, captions, auto_captions, client, metadata, fresh
+    ):
         policies.append(stt)
         received.append(metadata)
         return Cached(document, False, sources / "Ray_tracing_transcript_stt.json")
@@ -889,6 +911,10 @@ def test_video_summary_alone_gives_only_the_summary(
     [
         (["--timestamps"], "--timestamps requires --transcript"),
         (["--stt"], "--stt requires --transcript or --summary"),
+        (["--auto-captions"], "--auto-captions requires --transcript or --summary"),
+        (["--captions", "zh"], "--captions requires --transcript or --summary"),
+        (["--summary", "--stt", "--captions", "zh"], "it cannot take --captions"),
+        (["--summary", "--stt", "--no-auto-captions"], "or --no-auto-captions"),
         (["--refine"], "--refine requires --transcript"),
         (["--summary", "--refine"], "--refine requires --transcript"),
         (["--translate"], "--translate requires --transcript or --summary"),
@@ -2085,8 +2111,8 @@ def test_the_library_writes_a_transcript_file_only_when_saved() -> None:
             await pilot.pause()
             outputs = app.screen.query_one("#outputs", OptionList)
             assert [str(option.prompt) for option in outputs.options] == [
-                "transcript original",
-                "transcript original, with times",
+                "transcript subtitles in en",
+                "transcript subtitles in en, timed",
                 "video      take to the video form",
             ]
             assert not app.screen.query_one("#open").display

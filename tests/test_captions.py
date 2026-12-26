@@ -293,7 +293,7 @@ def test_any_caption_source_falls_back_to_manual_subtitles() -> None:
         },
     }
 
-    assert select_caption_track(metadata, ["en"]) == (
+    assert select_caption_track(metadata, ["en"], auto_first=False) == (
         "https://www.youtube.com/api/timedtext?v=example",
         "en",
         "subtitles",
@@ -314,7 +314,7 @@ def test_language_without_json3_track_counts_as_unavailable() -> None:
     }
 
     with pytest.raises(CaptionTranscriptUnavailable):
-        select_caption_track(metadata, ["en"])
+        select_caption_track(metadata, ["en"], auto_first=False)
 
 
 def test_default_languages_include_chinese_caption_fallbacks() -> None:
@@ -330,7 +330,9 @@ def test_default_languages_include_chinese_caption_fallbacks() -> None:
         },
     }
 
-    assert select_caption_track(metadata, list(SUBTITLE_LANGUAGES)) == (
+    assert select_caption_track(
+        metadata, list(SUBTITLE_LANGUAGES), auto_first=False
+    ) == (
         "https://www.youtube.com/api/timedtext?v=example&lang=zh-Hant",
         "zh-Hant",
         "subtitles",
@@ -356,7 +358,9 @@ def test_default_languages_prefer_hong_kong_and_cantonese_before_simplified() ->
         },
     }
 
-    assert select_caption_track(metadata, list(SUBTITLE_LANGUAGES)) == (
+    assert select_caption_track(
+        metadata, list(SUBTITLE_LANGUAGES), auto_first=False
+    ) == (
         "https://www.youtube.com/api/timedtext?v=example&lang=yue-HK",
         "yue-HK",
         "subtitles",
@@ -383,7 +387,9 @@ def test_default_languages_prefer_manual_english_before_automatic_chinese() -> N
         },
     }
 
-    assert select_caption_track(metadata, list(SUBTITLE_LANGUAGES)) == (
+    assert select_caption_track(
+        metadata, list(SUBTITLE_LANGUAGES), auto_first=False
+    ) == (
         "https://www.youtube.com/api/timedtext?v=example&lang=en",
         "en",
         "subtitles",
@@ -399,27 +405,28 @@ def caption_track(lang: str, translated_to: str | None = None) -> dict:
 
 
 @pytest.mark.parametrize(
-    ("language", "expected_key", "expected_lang"),
-    [("ja", "ja-orig", "ja"), ("en-US", "en-US", "en-US")],
+    ("spoken", "automatic", "expected"),
+    [
+        ("es-US", ["ar", "en", "es"], ("en", "automatic_captions")),
+        ("es-US", ["ar", "pt", "es"], ("es", "automatic_captions")),
+        ("en-US", ["ar", "en", "en-US"], ("en-US", "automatic_captions")),
+    ],
 )
-def test_default_languages_prefer_original_captions_over_machine_translations(
-    language, expected_key, expected_lang
+def test_default_captions_are_english_even_from_a_dub_or_else_as_spoken(
+    spoken, automatic, expected
 ) -> None:
     metadata = {
-        "language": language,
+        "language": spoken,
         "automatic_captions": {
-            "en": [caption_track(expected_lang, translated_to="en")],
-            "zh-Hant": [caption_track(expected_lang, translated_to="zh-Hant")],
-            "ja-orig": [caption_track("ja")],
-            "ja": [caption_track("ja")],
-            "en-US": [caption_track("en-US")],
+            key: [caption_track(language)]
+            for language in automatic
+            for key in (f"{language}-orig", language)
         },
-        "subtitles": {},
+        "subtitles": {"es-419": [caption_track("es-419")]},
     }
-    assert select_caption_track(metadata, SUBTITLE_LANGUAGES) == (
-        caption_track(expected_lang)["url"],
-        expected_key,
-        "automatic_captions",
+    assert select_caption_track(metadata, SUBTITLE_LANGUAGES, auto_first=True) == (
+        caption_track(expected[0])["url"],
+        *expected,
     )
 
 
@@ -427,12 +434,15 @@ def test_default_languages_prefer_original_captions_over_machine_translations(
     ("language", "manual", "expected"),
     [
         ("en", ["en-US", "zh-Hant"], ("en-US", "subtitles")),
-        (None, ["en", "zh-Hant"], ("zh-Hant", "subtitles")),
+        ("en", ["zh", "ja"], ("en", "automatic_captions")),
+        (None, ["en", "zh-Hant"], ("en", "subtitles")),
         ("ja", ["en", "zh-Hant"], ("en", "subtitles")),
-        ("ja", ["fr"], ("ja-orig", "automatic_captions")),
+        ("ja", ["fr"], ("ja", "automatic_captions")),
+        ("ja", ["fr", "ja"], ("ja", "subtitles")),
+        ("es-US", ["es", "es-US"], ("es-US", "subtitles")),
     ],
 )
-def test_manual_subtitles_follow_spoken_language_before_automatic_captions(
+def test_manual_subtitles_come_first_within_english_then_the_language_spoken(
     language, manual, expected
 ) -> None:
     spoken = language or "zh"
@@ -444,9 +454,106 @@ def test_manual_subtitles_follow_spoken_language_before_automatic_captions(
         "subtitles": {key: [caption_track(key)] for key in manual},
     }
 
-    assert select_caption_track(metadata, SUBTITLE_LANGUAGES) == (
-        caption_track(expected[0].removesuffix("-orig"))["url"],
+    assert select_caption_track(metadata, SUBTITLE_LANGUAGES, auto_first=False) == (
+        caption_track(expected[0])["url"],
         *expected,
+    )
+
+
+@pytest.mark.parametrize(
+    ("manual", "automatic", "expected"),
+    [
+        (["en"], ["en-orig"], ("en", "automatic_captions")),
+        (["en"], [], ("en", "subtitles")),
+    ],
+)
+def test_auto_captions_come_before_subtitles_unless_turned_off(
+    monkeypatch, tmp_path, manual, automatic, expected
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    metadata = {
+        "id": "JpSHyEIZ_bo",
+        "title": "TITLE",
+        "language": "en",
+        "automatic_captions": {key: [caption_track(key)] for key in automatic},
+        "subtitles": {key: [caption_track(key)] for key in manual},
+    }
+    monkeypatch.setattr(
+        "youtube_toolkit.youtube.captions.fetch_caption_payload",
+        lambda url: {"events": [{"segs": [{"utf8": url}]}]},
+    )
+
+    auto = fetch_transcript("JpSHyEIZ_bo", metadata=metadata, fresh=False)
+    subtitles = fetch_transcript(
+        "JpSHyEIZ_bo", auto_captions=False, metadata=metadata, fresh=False
+    )
+
+    assert (auto.value.language, auto.value.source) == expected
+    assert (subtitles.value.language, subtitles.value.source) == ("en", "subtitles")
+    assert auto.path.name == "TITLE_transcript.json"
+    assert subtitles.path.name == "TITLE_transcript_subtitles_first.json"
+
+
+@pytest.mark.parametrize(
+    ("chosen", "expected"),
+    [
+        ("zh", "zh-Hant"),
+        ("ZH_tw", "zh-Hant"),
+        ("chinese", "zh-Hant"),
+        ("Simplified Chinese", "zh-Hans"),
+        ("Cantonese", "zh-Hant"),
+        ("Portuguese", "pt-BR"),
+        ("pt", "pt-BR"),
+        ("english", "en"),
+        ("en-GB", "en"),
+    ],
+)
+def test_captions_are_chosen_by_code_or_name(
+    monkeypatch, tmp_path, chosen, expected
+) -> None:
+    monkeypatch.chdir(tmp_path)
+
+    def tracks(names: dict[str, str]) -> dict:
+        return {
+            code: [{**caption_track(code), "name": name}]
+            for code, name in names.items()
+        }
+
+    metadata = {
+        "id": "JpSHyEIZ_bo",
+        "title": "TITLE",
+        "language": "en",
+        "automatic_captions": tracks(
+            {"en-orig": "English (Original)", "en": "English"}
+        ),
+        "subtitles": tracks(
+            {
+                "pt-BR": "Portuguese (Brazil)",
+                "zh-Hans": "Chinese (Simplified)",
+                "zh-Hant": "Chinese (Traditional)",
+            }
+        ),
+    }
+    monkeypatch.setattr(
+        "youtube_toolkit.youtube.captions.fetch_caption_payload",
+        lambda url: {"events": [{"segs": [{"utf8": url}]}]},
+    )
+
+    def fetch(captions: str):
+        return fetch_transcript(
+            "JpSHyEIZ_bo", captions=captions, metadata=metadata, fresh=False
+        )
+
+    transcript = fetch(chosen)
+    assert transcript.value.language == expected
+    assert transcript.path.name == (
+        f"TITLE_transcript_captions_{expected.replace('-', '_')}.json"
+    )
+    assert fetch(expected).reused
+    with pytest.raises(CaptionTranscriptUnavailable) as unavailable:
+        fetch("Thai")
+    assert str(unavailable.value) == (
+        "The video has no captions in Thai, but has subtitles in Portuguese (Brazil) [pt-BR], Chinese (Simplified) [zh-Hans], Chinese (Traditional) [zh-Hant] and automatic captions in English [en]"
     )
 
 

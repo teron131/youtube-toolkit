@@ -1,6 +1,6 @@
 """Transcript retrieval policy: captions first, then speech-to-text when allowed and set up.
 
-Chinese text is converted to Taiwan Traditional, and each document is saved in the video's folder, where a later fetch with the same speech-to-text choice and subtitle languages reuses it.
+Chinese text is converted to Taiwan Traditional, and each document is saved in the video's folder, where a later fetch with the same speech-to-text choice, caption language, and caption order reuses it.
 """
 
 from __future__ import annotations
@@ -10,7 +10,12 @@ from dataclasses import asdict, replace
 from pathlib import Path
 from typing import Any, Literal, Protocol
 
-from ..artifacts import Cached, reuse, temporary_directory
+from ..artifacts import (
+    Cached,
+    normalize_filename_component,
+    reuse,
+    temporary_directory,
+)
 from ..convert_zh import convert_zh, is_japanese
 from ..execution import step
 from ..identity import VideoRef, require_video_id
@@ -33,12 +38,13 @@ from ..youtube import (
     YtDlpClient,
     fetch_caption_transcript,
     metadata_has_streams,
+    select_caption_track,
 )
 from .names import metadata_names
 
 type SttChoice = Literal["never", "fallback", "always"]
 
-# Ranks manual subtitles only; automatic captions are taken in the video's spoken language, whatever it is.
+# Captions in the first are taken whenever the video has them, then those in the language spoken, listed or not, then subtitles in the rest, in this order.
 SUBTITLE_LANGUAGES = (
     "en",
     "zh-Hant",
@@ -71,11 +77,14 @@ def fetch_transcript(
     video_ref: VideoRef,
     *,
     stt: SttChoice = "fallback",
+    captions: str | None = None,
+    auto_captions: bool = True,
     client: TranscriptClient | None = None,
     metadata: dict[str, Any] | None = None,
     fresh: bool,
 ) -> Cached[TranscriptDocument]:
     """`never` uses captions only. With `fallback`, missing captions trigger speech-to-text only when configured, otherwise the caption error stands. `always` skips captions and fails when speech-to-text is not set up.
+    `captions` is a language's code or English name, and a video without captions in it raises CaptionTranscriptUnavailable rather than trigger speech-to-text. `auto_captions` tries automatic captions before subtitles in the same language. Neither matters with `always`.
 
     Unless `fresh`, a saved document avoids both caption and speech requests, even after settings change.
     Metadata is still fetched when absent. Supplied metadata must match this video or the call raises ValueError.
@@ -88,13 +97,37 @@ def fetch_transcript(
     if payload.get("id") != require_video_id(video_ref):
         raise ValueError("Supplied metadata does not match requested video")
     video = VideoMetadata.from_yt_dlp(payload)
+    labels = [*STT_LABELS[stt]]
+    key = {"stt": stt, "subtitle_languages": list(SUBTITLE_LANGUAGES)}
+    if stt != "always":
+        try:
+            _, language, source = select_caption_track(
+                payload, SUBTITLE_LANGUAGES, chosen=captions, auto_first=auto_captions
+            )
+        except CaptionTranscriptUnavailable:
+            if captions is not None:
+                raise
+        else:
+            # Another pick, after a change here or on YouTube, is fetched again. Speech-to-text already paid for has none and stays.
+            key["track"] = [source, language]
+            if captions is not None:
+                # Named for the track found, so `zh`, `ZH` and `Chinese` share one transcript and the rewrites paid for it.
+                labels += [CAPTIONS_ONLY, normalize_filename_component(language)]
+    if not auto_captions:
+        labels.append("subtitles_first")
     entry = reuse(
-        VideoFiles.for_video(video.video_id, video.title).source(
-            "transcript", *STT_LABELS[stt]
-        ),
-        {"stt": stt, "subtitle_languages": list(SUBTITLE_LANGUAGES)},
+        VideoFiles.for_video(video.video_id, video.title).source("transcript", *labels),
+        key,
         fresh=fresh,
-        compute=lambda: asdict(_fetch_document(payload, stt=stt, client=fetcher)),
+        compute=lambda: asdict(
+            _fetch_document(
+                payload,
+                stt=stt,
+                captions=captions,
+                auto_captions=auto_captions,
+                client=fetcher,
+            )
+        ),
     )
     return Cached(TranscriptDocument.from_dict(entry.value), entry.reused, entry.path)
 
@@ -103,6 +136,8 @@ def _fetch_document(
     metadata: dict[str, Any],
     *,
     stt: SttChoice,
+    captions: str | None,
+    auto_captions: bool,
     client: TranscriptClient,
 ) -> TranscriptDocument:
     if stt == "always":
@@ -112,9 +147,14 @@ def _fetch_document(
         document = _fetch_stt_transcript(metadata, client=client, transcribe=transcribe)
     else:
         try:
-            document = fetch_caption_transcript(metadata, languages=SUBTITLE_LANGUAGES)
+            document = fetch_caption_transcript(
+                metadata,
+                languages=SUBTITLE_LANGUAGES,
+                chosen=captions,
+                auto_first=auto_captions,
+            )
         except CaptionTranscriptUnavailable as error:
-            if stt == "never":
+            if stt == "never" or captions is not None:
                 raise
             transcribe = _stt_transcriber()
             if transcribe is None:
